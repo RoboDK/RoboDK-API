@@ -1066,6 +1066,10 @@ class Robolink:
         bytes_list = []  # this method is significantly faster than a byte string
         chari = self.COM.recv(1)
         while chari != b'\n':  # read until LF
+            if not chari:
+                # recv() returns no bytes once the connection is closed (RoboDK was closed or it crashed).
+                # Without this check the loop never ends and the script hangs at 100% CPU.
+                raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
             bytes_list.append(chari)
             chari = self.COM.recv(1)
         return str(b''.join(bytes_list).decode('utf-8'))  # python 2 and python 3 compatible
