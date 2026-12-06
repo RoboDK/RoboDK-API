@@ -1,3 +1,4 @@
+::pip install -e ..
 ::pip install nose2
 ::pip install nose2-html-report
 ::pip install parameterized

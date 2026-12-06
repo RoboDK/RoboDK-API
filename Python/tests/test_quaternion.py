@@ -1,3 +1,9 @@
+import os
+import sys
+
+# Test the robodk package in this repository, not a copy installed elsewhere (pip install -e .. makes them the same).
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
 import unittest
 
 from robodk import robomath
