@@ -1,3 +1,7 @@
+# Version of this package. Keep it equal to VERSION in setup.py (setup.py refuses to build otherwise).
+# Available as robodk.__version__, also for a copy of the package that was not installed with pip.
+__version__ = '6.1.1'
+
 # Below is to support the legacy robodk/robolink modules importation:
 #
 # from robolink import *
