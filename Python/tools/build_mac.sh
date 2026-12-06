@@ -46,7 +46,7 @@ while true; do
     # Upload the package to PyPi with twine (will ask for credentials)
     echo "---------------"
     read -rp "Press enter to UPLOAD to PyPi..." _
-    twine upload dist/*
+    twine upload dist/* --verbose
 
     # ----------------------------------
     # Clean the build
