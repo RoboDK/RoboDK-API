@@ -674,10 +674,10 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
         def execute(cmd):
             """Run a command, echo its output live and return it as one string."""
             print("Running command:")
-            print(cmd)
+            print(subprocess.list2cmdline(cmd))
             print("...")
             output = []
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)  #, universal_newlines=True)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             for line in io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace"):  # or another encoding
                 # display line output
                 line = line.strip()
@@ -711,6 +711,15 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
                     sys.path.append(user_site)
                     importlib.invalidate_caches()
 
+        def pip_command(*pip_args):
+            """The command that runs pip with the given arguments, as the argument list Popen takes on every system.
+
+            A single string only works on Windows, and only because CreateProcess probes an unquoted path word by word:
+            on Linux and macOS Popen takes the whole string as the program name and fails with "No such file or
+            directory" before pip ever starts. The list form needs no quoting of sys.executable (spaces in the
+            Python path are fine) and no shlex, which would strip the backslashes of a Windows path."""
+            return [sys.executable, '-m', 'pip'] + list(pip_args)
+
         if pip_name is None:
             pip_name = module_name
 
@@ -723,9 +732,10 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
 
         try:
             if upgrade_pip:
-                cmd = sys.executable + ' -m pip install --upgrade pip'
+                cmd = pip_command('install', '--upgrade', 'pip')
                 execute(cmd)
-            cmd = sys.executable + ' -m pip install ' + pip_name
+            # pip_name may hold several space separated names or options ("numpy scipy", "pkg --pre"), as before
+            cmd = pip_command('install', *pip_name.split())
             pip_output = execute(cmd)
             refresh_import_system(pip_output)
             exec('import ' + module_name, globals())
@@ -844,6 +854,8 @@ class Robolink:
     :param robodk_path: RoboDK installation path. It defaults to RoboDK's default path (C:/RoboDK/bin/RoboDK.exe on Windows or /Applications/RoboDK.app/Contents/MacOS/RoboDK on Mac)
     :type robodk_path: str
     :param close_std_out: Close RoboDK standard output path. No RoboDK console output will be shown.
+        When RoboDK has to be started, Connect() then polls the API port instead of watching the console, and gives up
+        after TIMEOUT_START seconds (60 by default). Raise it if RoboDK takes longer to start, for example a network license check.
     :type close_std_out: bool
     :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
     :type quit_on_close: bool
@@ -926,6 +938,7 @@ class Robolink:
 
     # timeout for communication, in seconds
     TIMEOUT: int = 10
+    TIMEOUT_START: int = 60  # seconds Connect() waits for a RoboDK it launched to accept the connection (see close_std_out)
 
     # Add Cameras as items (added option to use cameras as items at version v5.0.0)
     CAMERA_AS_ITEM: bool = True
@@ -1065,9 +1078,29 @@ class Robolink:
         bytes_list = []  # this method is significantly faster than a byte string
         chari = self.COM.recv(1)
         while chari != b'\n':  # read until LF
+            if not chari:
+                # recv() returns no bytes once the connection is closed (RoboDK was closed or it crashed).
+                # Without this check the loop never ends and the script hangs at 100% CPU.
+                raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
             bytes_list.append(chari)
             chari = self.COM.recv(1)
         return str(b''.join(bytes_list).decode('utf-8'))  # python 2 and python 3 compatible
+
+    def _rec_exact(self, nbytes: int) -> bytes:
+        """Receives exactly nbytes bytes. recv() may return fewer bytes than requested (the rest is still in transit),
+        so read until the whole message arrived. recv() returns no bytes once the connection is closed (RoboDK was
+        closed or it crashed): raise then, or a loop that waits for the missing bytes never ends."""
+        if nbytes <= 0:
+            return b''
+        chunks = []  # joining a list is significantly faster than appending to a byte string
+        remaining = nbytes
+        while remaining > 0:
+            data = self.COM.recv(remaining)
+            if not data:
+                raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
+            chunks.append(data)
+            remaining -= len(data)
+        return b''.join(chunks)
 
     def _send_item(self, item: Union[int, 'Item']):
         """Sends an item pointer"""
@@ -1080,9 +1113,9 @@ class Robolink:
 
     def _rec_item(self) -> 'Item':
         """Receives an item pointer"""
-        buffer = self.COM.recv(8)
+        buffer = self._rec_exact(8)
         item = struct.unpack('>Q', buffer)  #q=unsigned long long (64 bits), d=float64
-        buffer2 = self.COM.recv(4)
+        buffer2 = self._rec_exact(4)
         itemtype = struct.unpack('>i', buffer2)
         return Item(self, item[0], itemtype[0])
 
@@ -1098,17 +1131,9 @@ class Robolink:
 
     def _rec_bytes(self) -> bytes:
         """Receives a byte array"""
-        buffer = self.COM.recv(4)
+        buffer = self._rec_exact(4)
         bytes_len = struct.unpack('>I', buffer)[0]  #q=unsigned long long (64 bits), d=float64
-        bytes_list = []  # this method is significantly faster than a byte string
-        bytes_count = 0
-        bytes_remaining = bytes_len
-        while bytes_remaining > 0:
-            data = self.COM.recv(bytes_remaining)
-            bytes_list.append(data)
-            bytes_count += len(data)
-            bytes_remaining = bytes_len - bytes_count
-        return b''.join(bytes_list)
+        return self._rec_exact(bytes_len)
 
     def _send_ptr(self, ptr_h: int):
         """Sends a generic pointer"""
@@ -1116,7 +1141,7 @@ class Robolink:
 
     def _rec_ptr(self) -> int:
         """Receives a generic pointer"""
-        buffer = self.COM.recv(8)
+        buffer = self._rec_exact(8)
         ptr_h = struct.unpack('>Q', buffer)  #q=unsigned long long (64 bits), d=float64
         return ptr_h[0]  #return ptr_h
 
@@ -1132,7 +1157,7 @@ class Robolink:
 
     def _rec_pose(self) -> robomath.Mat:
         """Receives a pose (4x4 matrix)"""
-        posebytes = self.COM.recv(16 * 8)
+        posebytes = self._rec_exact(16 * 8)
         posenums = struct.unpack('>16d', posebytes)
         pose = robomath.Mat(4, 4)
         cnt = 0
@@ -1151,7 +1176,7 @@ class Robolink:
 
     def _rec_xyz(self) -> List[float]:
         """Receives an xyz vector"""
-        posbytes = self.COM.recv(3 * 8)
+        posbytes = self._rec_exact(3 * 8)
         posnums = struct.unpack('>3d', posbytes)
         pos = [0, 0, 0]
         for i in range(3):
@@ -1168,7 +1193,7 @@ class Robolink:
 
     def _rec_int(self) -> int:
         """Receives an int (32 bits)"""
-        buffer = self.COM.recv(4)
+        buffer = self._rec_exact(4)
         num = struct.unpack('>i', buffer)
         return num[0]
 
@@ -1190,7 +1215,7 @@ class Robolink:
         """Receives an array of doubles"""
         nvalues = self._rec_int()
         if nvalues > 0:
-            buffer = self.COM.recv(8 * nvalues)
+            buffer = self._rec_exact(8 * nvalues)
             values = list(struct.unpack('>' + str(nvalues) + 'd', buffer))
         else:
             values = [0]
@@ -1234,17 +1259,8 @@ class Robolink:
         size1 = self._rec_int()
         size2 = self._rec_int()
         recvsize = size1 * size2 * 8
-        BUFFER_SIZE = 512
         if recvsize > 0:
-            bytes_list = []  # this method is significantly faster than a byte string
-            bytes_count = 0
-            bytes_remaining = min(recvsize, BUFFER_SIZE)
-            while bytes_remaining > 0:
-                data = self.COM.recv(bytes_remaining)
-                bytes_list.append(data)
-                bytes_count += len(data)
-                bytes_remaining = min(recvsize - bytes_count, BUFFER_SIZE)
-            matnums = struct.unpack('>' + str(size1 * size2) + 'd', b''.join(bytes_list))
+            matnums = struct.unpack('>' + str(size1 * size2) + 'd', self._rec_exact(recvsize))
             mat = robomath.Mat(size1, size2)
             cnt = 0
             for j in range(size2):
@@ -1358,7 +1374,10 @@ class Robolink:
         :param robodk_path: RoboDK installation path. It defaults to RoboDK's default path (C:/RoboDK/bin/RoboDK.exe on Windows or /Applications/RoboDK.app/Contents/MacOS/RoboDK on Mac)
         :type robodk_path: str
         :param close_std_out: Close RoboDK standard output path. Set to true to not show console output from RoboDK.
-        :type close_std_out: bool of function
+            When RoboDK has to be started, Connect() then polls the API port instead of watching the console, and gives up
+            after TIMEOUT_START seconds (60 by default). Raise it if RoboDK takes longer to start, for example a network license check.
+            A function is also accepted: it is called with every line of console output instead of printing it.
+        :type close_std_out: bool or function
         :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
         :type quit_on_close: bool
         :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication.
@@ -1465,6 +1484,10 @@ class Robolink:
         self.Connect()
 
     def __del__(self):
+        if self._lock is None:
+            # __init__ did not run (or did not get far): there is no lock, no socket and no RoboDK process to close.
+            # Disconnect() would raise on the missing lock, and an exception in __del__ is printed and ignored.
+            return
         self.Disconnect()
 
     def __enter__(self) -> 'Robolink':
@@ -1617,20 +1640,28 @@ class Robolink:
             if self.NEW_INSTANCE is not None:
                 print('Warning: A new instance of RoboDK is being created.')
             self.NEW_INSTANCE = None
+            # With close_std_out=True RoboDK gets no pipes at all. Opening pipes and then closing our end of them
+            # makes RoboDK's next write to stdout/stderr fail, and on Linux and macOS a write to a pipe nobody reads
+            # raises SIGPIPE, which terminates RoboDK (on Windows the write just returns an error).
+            std_stream = subprocess.DEVNULL if self.CLOSE_STD_OUT else subprocess.PIPE
             if (_platform == "linux" or _platform == "linux2") and os.path.splitext(command[0])[1] == ".sh":
-                self.NEW_INSTANCE = subprocess.Popen(command, shell=True, executable='/bin/bash', stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.NEW_INSTANCE = subprocess.Popen(command, shell=True, executable='/bin/bash', stdout=std_stream, stderr=std_stream)
             elif _platform == "darwin":
                 # Popen does not work sometimes (such as running from fusion)
                 #startapp = ["/usr/bin/open", command[0].split("/Content")[0]]
                 try:
-                    self.NEW_INSTANCE = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self.NEW_INSTANCE = subprocess.Popen(command, stdout=std_stream, stderr=std_stream)
                 except Exception as e:
                     print(str(e))
                     return False
 
                 #self.NEW_INSTANCE = subprocess.call(startapp)
             else:
-                self.NEW_INSTANCE = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.NEW_INSTANCE = subprocess.Popen(command, stdout=std_stream, stderr=std_stream)
+
+            if self.NEW_INSTANCE and self.CLOSE_STD_OUT:
+                # Nothing to read: Connect() waits for the API port instead (see the retry loop below).
+                return True
 
             # Drain stderr on its own thread from the start: a separate stderr=PIPE that nobody reads either
             # leaks straight to the console (bypassing STD_OUT_PRINT/CLOSE_STD_OUT) or fills up and blocks the
@@ -1638,12 +1669,9 @@ class Robolink:
             # stream's content is pattern-matched for the "running" readiness message: stderr noise merged in
             # there can match 'running' before RoboDK's API server is actually ready to accept connections.
             if self.NEW_INSTANCE:
-                if self.CLOSE_STD_OUT:
-                    self.NEW_INSTANCE.stderr.close()
-                else:
-                    te = threading.Thread(target=error_reader, args=(self.NEW_INSTANCE,))
-                    te.daemon = True
-                    te.start()
+                te = threading.Thread(target=error_reader, args=(self.NEW_INSTANCE,))
+                te.daemon = True
+                te.start()
 
             emptyln = 0
             if self.NEW_INSTANCE:
@@ -1651,9 +1679,7 @@ class Robolink:
                     lineb = self.NEW_INSTANCE.stdout.readline()
                     line = str(lineb.decode("utf-8")).strip()
                     if len(lineb) > 0:
-                        if not self.CLOSE_STD_OUT:
-                            self.STD_OUT_PRINT(line)
-                            
+                        self.STD_OUT_PRINT(line)
                         emptyln = 0
                     else:
                         emptyln += 1
@@ -1663,6 +1689,9 @@ class Robolink:
                         print(str(command))
                         break
 
+                    # Stop reading at "Server is running at <ip>:<port>" / "RoboDK is Running...". With -DEBUG RoboDK
+                    # logs to stdout too, and a line such as "Debug: Running arguments..." matches before the API
+                    # server is listening: that is fine, Connect() keeps retrying the port until TIMEOUT_START.
                     if 'running' in line.lower():
                         #telapsed = time.time() - tstart
                         #print("RoboDK startup time: %.3f" % telapsed)
@@ -1670,12 +1699,9 @@ class Robolink:
 
                 #if self.DEBUG:
                 # Important! Make sure we consume stdout (at least in Debug mode)
-                if self.CLOSE_STD_OUT:
-                    self.NEW_INSTANCE.stdout.close()
-                else:
-                    #import threading
-                    t = threading.Thread(target=output_reader, args=(self.NEW_INSTANCE,))
-                    t.start()
+                #import threading
+                t = threading.Thread(target=output_reader, args=(self.NEW_INSTANCE,))
+                t.start()
 
             return True
 
@@ -1691,7 +1717,20 @@ class Robolink:
         connected = 0
         with self._lock:
             import socket
-            for i in range(2):
+            import time
+            start_deadline = None  # set once this call has launched RoboDK
+            i = -1
+            while True:
+                i += 1
+                if i >= 2:
+                    # RoboDK was launched by this call but is not answering yet. A single attempt is not enough:
+                    # without stdout to watch (close_std_out=True) nothing says when the API server is up.
+                    if start_deadline is None or time.time() > start_deadline:
+                        break
+                    if self.NEW_INSTANCE is not None and self.NEW_INSTANCE.poll() is not None:
+                        print("RoboDK exited while starting (exit code %s)." % str(self.NEW_INSTANCE.returncode))
+                        break
+                    time.sleep(0.05)
                 for port in range(self.PORT_START, self.PORT_END + 1):
                     # Prevent warning message by closing the previous socket
                     if self.COM:
@@ -1739,6 +1778,7 @@ class Robolink:
                                 self.COM = None
                             connected = 0
                             return connected
+                        start_deadline = time.time() + self.TIMEOUT_START
                         #import time
                         #time.sleep(5) # wait for RoboDK to start and check network license.
                     except Exception as e:

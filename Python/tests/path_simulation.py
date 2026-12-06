@@ -1,12 +1,10 @@
-import sys
 import time
 from enum import Enum
 import os
+import sys
 
-
-sys.path.insert(0, "..")
-robolink_path = os.path.abspath(os.path.join(os.path.dirname( __file__ ), '..'))
-sys.path.insert(0, robolink_path)
+# Test the robodk package in this repository, not a copy installed elsewhere (pip install -e .. makes them the same).
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from robodk.robolink import *
 from robodk.robomath import *

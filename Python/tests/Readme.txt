@@ -1,5 +1,13 @@
 Requirements: Python 3.7.4
 
+Install the robodk package of this repository in editable mode, so the tests (and any script you run with this Python)
+use the code in the repository rather than a copy installed from PyPI or bundled with RoboDK:
+
+pip install -e ..
+
+(run from this folder; from the repository root: pip install -e Python/)
+The test modules also put the repository first on sys.path, so they test the repository even without this step.
+
 additional modules needed:
 nose2 (test runner)
 nose2-html-report (html test report)
