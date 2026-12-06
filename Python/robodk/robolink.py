@@ -854,6 +854,8 @@ class Robolink:
     :param robodk_path: RoboDK installation path. It defaults to RoboDK's default path (C:/RoboDK/bin/RoboDK.exe on Windows or /Applications/RoboDK.app/Contents/MacOS/RoboDK on Mac)
     :type robodk_path: str
     :param close_std_out: Close RoboDK standard output path. No RoboDK console output will be shown.
+        When RoboDK has to be started, Connect() then polls the API port instead of watching the console, and gives up
+        after TIMEOUT_START seconds (60 by default). Raise it if RoboDK takes longer to start, for example a network license check.
     :type close_std_out: bool
     :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
     :type quit_on_close: bool
@@ -936,7 +938,7 @@ class Robolink:
 
     # timeout for communication, in seconds
     TIMEOUT: int = 10
-    TIMEOUT_START: int = 60  # seconds to wait for a RoboDK launched by Connect() to accept the connection
+    TIMEOUT_START: int = 60  # seconds Connect() waits for a RoboDK it launched to accept the connection (see close_std_out)
 
     # Add Cameras as items (added option to use cameras as items at version v5.0.0)
     CAMERA_AS_ITEM: bool = True
@@ -1372,7 +1374,10 @@ class Robolink:
         :param robodk_path: RoboDK installation path. It defaults to RoboDK's default path (C:/RoboDK/bin/RoboDK.exe on Windows or /Applications/RoboDK.app/Contents/MacOS/RoboDK on Mac)
         :type robodk_path: str
         :param close_std_out: Close RoboDK standard output path. Set to true to not show console output from RoboDK.
-        :type close_std_out: bool of function
+            When RoboDK has to be started, Connect() then polls the API port instead of watching the console, and gives up
+            after TIMEOUT_START seconds (60 by default). Raise it if RoboDK takes longer to start, for example a network license check.
+            A function is also accepted: it is called with every line of console output instead of printing it.
+        :type close_std_out: bool or function
         :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
         :type quit_on_close: bool
         :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication.
@@ -1684,9 +1689,9 @@ class Robolink:
                         print(str(command))
                         break
 
-                    # "Server is running at <ip>:<port>" / "RoboDK is Running...". Do not match on 'running' alone:
-                    # with -DEBUG RoboDK logs to stdout, and "Debug: Running arguments..." appears before the API
-                    # server is listening.
+                    # Stop reading at "Server is running at <ip>:<port>" / "RoboDK is Running...". With -DEBUG RoboDK
+                    # logs to stdout too, and a line such as "Debug: Running arguments..." matches before the API
+                    # server is listening: that is fine, Connect() keeps retrying the port until TIMEOUT_START.
                     if 'running' in line.lower():
                         #telapsed = time.time() - tstart
                         #print("RoboDK startup time: %.3f" % telapsed)
