@@ -711,6 +711,15 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
                     sys.path.append(user_site)
                     importlib.invalidate_caches()
 
+        def pip_command(pip_args):
+            """The command that runs pip with the given arguments, in the form Popen needs on this system."""
+            if os.name == 'nt':
+                return sys.executable + ' -m pip ' + pip_args
+            # On Linux and macOS, Popen takes a string as the name of the program to run (unless shell=True), so
+            # "python -m pip install x" fails with "No such file or directory" before pip ever starts.
+            import shlex
+            return [sys.executable, '-m', 'pip'] + shlex.split(pip_args)
+
         if pip_name is None:
             pip_name = module_name
 
@@ -723,9 +732,9 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
 
         try:
             if upgrade_pip:
-                cmd = sys.executable + ' -m pip install --upgrade pip'
+                cmd = pip_command('install --upgrade pip')
                 execute(cmd)
-            cmd = sys.executable + ' -m pip install ' + pip_name
+            cmd = pip_command('install ' + pip_name)
             pip_output = execute(cmd)
             refresh_import_system(pip_output)
             exec('import ' + module_name, globals())
