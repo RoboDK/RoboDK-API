@@ -11,11 +11,12 @@ from pathlib import Path
 VERSION = '6.1.1'
 
 this_directory = Path(__file__).parent
-LONG_DESCRIPTION = (this_directory / "readme.md").read_text()
+# The files are UTF-8: read them as such, or a build on Windows decodes them with the system code page.
+LONG_DESCRIPTION = (this_directory / "readme.md").read_text(encoding="utf-8")
 
 # robodk.__version__ must say the same as VERSION. Read it from the file rather than importing the package.
 import re
-_package_version = re.search(r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", (this_directory / "robodk" / "__init__.py").read_text(), re.MULTILINE)
+_package_version = re.search(r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", (this_directory / "robodk" / "__init__.py").read_text(encoding="utf-8"), re.MULTILINE)
 if _package_version is None or _package_version.group(1) != VERSION:
     raise SystemExit("setup.py VERSION is %s but robodk/__init__.py says __version__ = %s: update both" % (VERSION, _package_version.group(1) if _package_version else "(missing)"))
 
@@ -54,7 +55,6 @@ setup(
         'Intended Audience :: Science/Research',
         'Intended Audience :: Developers',
         'Topic :: Software Development',
-        'Topic :: Software Development :: Build Tools',
         'Topic :: Scientific/Engineering',
         'Topic :: Scientific/Engineering :: Visualization',
         'Topic :: Scientific/Engineering :: Mathematics',
@@ -62,9 +62,6 @@ setup(
         'Operating System :: Microsoft :: Windows',
         'Operating System :: POSIX :: Linux',
         'Operating System :: OS Independent',
-        'Framework :: Robot Framework',
-        'Framework :: Robot Framework :: Library',
-        'Framework :: Robot Framework :: Tool',
 
         # Pick your license as you wish (should match "license" above)
         'License :: OSI Approved :: Apache Software License',
@@ -81,10 +78,6 @@ setup(
         'Programming Language :: Python :: 3.12',
         'Programming Language :: Python :: 3.13',
         'Programming Language :: Python :: 3.14',
-        'Programming Language :: C',
-        'Programming Language :: C#',
-        'Programming Language :: C++',
-        'Programming Language :: Visual Basic',
 
         'Typing :: Typed'
     ],
