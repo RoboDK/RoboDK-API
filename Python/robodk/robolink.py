@@ -1479,6 +1479,10 @@ class Robolink:
 
     def __del__(self):
         self.Disconnect()
+        if self._lock is None:
+            # __init__ did not run (or did not get far): there is no lock, no socket and no RoboDK process to close.
+            # Disconnect() would raise on the missing lock, and an exception in __del__ is printed and ignored.
+            return
 
     def __enter__(self) -> 'Robolink':
         return self
