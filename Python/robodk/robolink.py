@@ -1083,6 +1083,22 @@ class Robolink:
             chari = self.COM.recv(1)
         return str(b''.join(bytes_list).decode('utf-8'))  # python 2 and python 3 compatible
 
+    def _rec_exact(self, nbytes: int) -> bytes:
+        """Receives exactly nbytes bytes. recv() may return fewer bytes than requested (the rest is still in transit),
+        so read until the whole message arrived. recv() returns no bytes once the connection is closed (RoboDK was
+        closed or it crashed): raise then, or a loop that waits for the missing bytes never ends."""
+        if nbytes <= 0:
+            return b''
+        chunks = []  # joining a list is significantly faster than appending to a byte string
+        remaining = nbytes
+        while remaining > 0:
+            data = self.COM.recv(remaining)
+            if not data:
+                raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
+            chunks.append(data)
+            remaining -= len(data)
+        return b''.join(chunks)
+
     def _send_item(self, item: Union[int, 'Item']):
         """Sends an item pointer"""
         if isinstance(item, Item):
@@ -1094,9 +1110,9 @@ class Robolink:
 
     def _rec_item(self) -> 'Item':
         """Receives an item pointer"""
-        buffer = self.COM.recv(8)
+        buffer = self._rec_exact(8)
         item = struct.unpack('>Q', buffer)  #q=unsigned long long (64 bits), d=float64
-        buffer2 = self.COM.recv(4)
+        buffer2 = self._rec_exact(4)
         itemtype = struct.unpack('>i', buffer2)
         return Item(self, item[0], itemtype[0])
 
@@ -1112,17 +1128,9 @@ class Robolink:
 
     def _rec_bytes(self) -> bytes:
         """Receives a byte array"""
-        buffer = self.COM.recv(4)
+        buffer = self._rec_exact(4)
         bytes_len = struct.unpack('>I', buffer)[0]  #q=unsigned long long (64 bits), d=float64
-        bytes_list = []  # this method is significantly faster than a byte string
-        bytes_count = 0
-        bytes_remaining = bytes_len
-        while bytes_remaining > 0:
-            data = self.COM.recv(bytes_remaining)
-            bytes_list.append(data)
-            bytes_count += len(data)
-            bytes_remaining = bytes_len - bytes_count
-        return b''.join(bytes_list)
+        return self._rec_exact(bytes_len)
 
     def _send_ptr(self, ptr_h: int):
         """Sends a generic pointer"""
@@ -1130,7 +1138,7 @@ class Robolink:
 
     def _rec_ptr(self) -> int:
         """Receives a generic pointer"""
-        buffer = self.COM.recv(8)
+        buffer = self._rec_exact(8)
         ptr_h = struct.unpack('>Q', buffer)  #q=unsigned long long (64 bits), d=float64
         return ptr_h[0]  #return ptr_h
 
@@ -1146,7 +1154,7 @@ class Robolink:
 
     def _rec_pose(self) -> robomath.Mat:
         """Receives a pose (4x4 matrix)"""
-        posebytes = self.COM.recv(16 * 8)
+        posebytes = self._rec_exact(16 * 8)
         posenums = struct.unpack('>16d', posebytes)
         pose = robomath.Mat(4, 4)
         cnt = 0
@@ -1165,7 +1173,7 @@ class Robolink:
 
     def _rec_xyz(self) -> List[float]:
         """Receives an xyz vector"""
-        posbytes = self.COM.recv(3 * 8)
+        posbytes = self._rec_exact(3 * 8)
         posnums = struct.unpack('>3d', posbytes)
         pos = [0, 0, 0]
         for i in range(3):
@@ -1182,7 +1190,7 @@ class Robolink:
 
     def _rec_int(self) -> int:
         """Receives an int (32 bits)"""
-        buffer = self.COM.recv(4)
+        buffer = self._rec_exact(4)
         num = struct.unpack('>i', buffer)
         return num[0]
 
@@ -1204,7 +1212,7 @@ class Robolink:
         """Receives an array of doubles"""
         nvalues = self._rec_int()
         if nvalues > 0:
-            buffer = self.COM.recv(8 * nvalues)
+            buffer = self._rec_exact(8 * nvalues)
             values = list(struct.unpack('>' + str(nvalues) + 'd', buffer))
         else:
             values = [0]
@@ -1248,17 +1256,8 @@ class Robolink:
         size1 = self._rec_int()
         size2 = self._rec_int()
         recvsize = size1 * size2 * 8
-        BUFFER_SIZE = 512
         if recvsize > 0:
-            bytes_list = []  # this method is significantly faster than a byte string
-            bytes_count = 0
-            bytes_remaining = min(recvsize, BUFFER_SIZE)
-            while bytes_remaining > 0:
-                data = self.COM.recv(bytes_remaining)
-                bytes_list.append(data)
-                bytes_count += len(data)
-                bytes_remaining = min(recvsize - bytes_count, BUFFER_SIZE)
-            matnums = struct.unpack('>' + str(size1 * size2) + 'd', b''.join(bytes_list))
+            matnums = struct.unpack('>' + str(size1 * size2) + 'd', self._rec_exact(recvsize))
             mat = robomath.Mat(size1, size2)
             cnt = 0
             for j in range(size2):
