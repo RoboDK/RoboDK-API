@@ -674,10 +674,10 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
         def execute(cmd):
             """Run a command, echo its output live and return it as one string."""
             print("Running command:")
-            print(cmd)
+            print(subprocess.list2cmdline(cmd))
             print("...")
             output = []
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)  #, universal_newlines=True)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             for line in io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace"):  # or another encoding
                 # display line output
                 line = line.strip()
@@ -711,14 +711,14 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
                     sys.path.append(user_site)
                     importlib.invalidate_caches()
 
-        def pip_command(pip_args):
-            """The command that runs pip with the given arguments, in the form Popen needs on this system."""
-            if os.name == 'nt':
-                return sys.executable + ' -m pip ' + pip_args
-            # On Linux and macOS, Popen takes a string as the name of the program to run (unless shell=True), so
-            # "python -m pip install x" fails with "No such file or directory" before pip ever starts.
-            import shlex
-            return [sys.executable, '-m', 'pip'] + shlex.split(pip_args)
+        def pip_command(*pip_args):
+            """The command that runs pip with the given arguments, as the argument list Popen takes on every system.
+
+            A single string only works on Windows, and only because CreateProcess probes an unquoted path word by word:
+            on Linux and macOS Popen takes the whole string as the program name and fails with "No such file or
+            directory" before pip ever starts. The list form needs no quoting of sys.executable (spaces in the
+            Python path are fine) and no shlex, which would strip the backslashes of a Windows path."""
+            return [sys.executable, '-m', 'pip'] + list(pip_args)
 
         if pip_name is None:
             pip_name = module_name
@@ -732,9 +732,10 @@ def import_install(module_name: str, pip_name: str = None, rdk: 'Robolink' = Non
 
         try:
             if upgrade_pip:
-                cmd = pip_command('install --upgrade pip')
+                cmd = pip_command('install', '--upgrade', 'pip')
                 execute(cmd)
-            cmd = pip_command('install ' + pip_name)
+            # pip_name may hold several space separated names or options ("numpy scipy", "pkg --pre"), as before
+            cmd = pip_command('install', *pip_name.split())
             pip_output = execute(cmd)
             refresh_import_system(pip_output)
             exec('import ' + module_name, globals())
