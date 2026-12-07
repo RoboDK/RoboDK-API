@@ -55,21 +55,23 @@ minimum of three interleaved runs of each configuration. Microseconds per call.
 
 | Call | Before | After | Speedup |
 |---|---|---|---|
-| `RDK.Version()`, 12 byte text reply | 95 | 46 | 2.1x |
-| `robot.Name()` | 69 | 44 | 1.6x |
-| `RDK.getParam()`, 2000 byte text reply | 5732 | 46 | 126x |
-| `RDK.ItemList()`, 35 items | 301 | 74 | 4.0x |
-| `robot.Joints()` | 107 | 55 | 1.9x |
-| `robot.Pose()` | 77 | 68 | 1.1x |
-| `robot.setJoints()` | 121 | 81 | 1.5x |
-| `robot.setPose()` | 130 | 125 | 1.0x |
-| `robot.SolveIK_All()` | 136 | 64 | 2.1x |
-| `GetPoints()`, 5000 points (120 KB in) | 5229 | 3050 | 1.7x |
-| `ProjectPoints()`, 2000 points (48 KB out) | 1644 | 1007 | 1.6x |
+| `RDK.Version()`, 12 byte text reply | 95 | 47 | 2.0x |
+| `robot.Name()` | 69 | 45 | 1.5x |
+| `RDK.getParam()`, 2000 byte text reply | 5668 | 48 | 118x |
+| `RDK.ItemList()`, 35 items | 371 | 69 | 5.4x |
+| `robot.Joints()` | 108 | 66 | 1.7x |
+| `robot.Pose()` | 54 | 67 | within noise |
+| `robot.setJoints()` | 91 | 60 | 1.5x |
+| `robot.setPose()` | 126 | 126 | 1.0x |
+| `robot.SolveIK_All()` | 132 | 77 | 1.7x |
+| `GetPoints()`, 5000 points (120 KB in) | 4942 | 3379 | 1.5x |
+| `ProjectPoints()`, 2000 points (48 KB out, 96 KB in) | 2783 | 2119 | 1.3x |
 
-Text replies cost the same whatever their length. Commands with several parameters no longer pay a Nagle stall: with
-rendering on and without `-API_NODELAY`, `setJoints` went from 13061 µs to 1005 µs, the remaining millisecond being
-RoboDK updating the robot. Replies that were already one or two system calls, such as a pose, gain little.
+Calls of 50 to 130 µs vary by 10 to 20 µs between runs even as the minimum of three, so a single row such as `Pose`
+or `setPose` says little on its own: their time is the round trip to RoboDK, which the client does not control. The
+reliable gains are the text replies, which cost the same whatever their length, the item lists, the matrices, and the
+commands with several parameters, which no longer pay a Nagle stall: with rendering on and without `-API_NODELAY`,
+`setJoints` went from 13061 µs to 1005 µs, the remaining millisecond being RoboDK updating the robot.
 
 What is left per call is the round trip itself. Instrumenting the socket shows about 32 µs waiting for RoboDK, 10 µs
 in the `send` system call and 2 to 5 µs of Python (2.2 µs for `Pose` and `Joints`, 4.8 µs for `SolveIK_All`, measured

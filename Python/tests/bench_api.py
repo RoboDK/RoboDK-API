@@ -36,7 +36,9 @@ for i in range(30):
 RDK.setParam("LONGPARAM", "x" * 2000)
 pose = robot.Pose()
 obj = RDK.AddPoints([[float(i), float(2 * i), float(3 * i)] for i in range(5000)])
-mat = robomath.Mat([[float(i), float(2 * i), float(3 * i)] for i in range(2000)]).tr()
+mat = robomath.Mat([[float(i), float(2 * i), 500.0] for i in range(2000)]).tr()
+# A flat 4 m square (two triangles) to project the points onto
+surface = RDK.AddShape(robomath.Mat([[-2000, -2000, 0], [2000, -2000, 0], [2000, 2000, 0], [-2000, -2000, 0], [2000, 2000, 0], [-2000, 2000, 0]]).tr())
 
 cases = [
     ("Version()          text 12 B", 2000, lambda: RDK.Version()),
@@ -49,7 +51,7 @@ cases = [
     ("robot.setPose      send 128 B", 2000, lambda: robot.setPose(pose)),
     ("SolveIK_All        matrix", 2000, lambda: robot.SolveIK_All(pose)),
     ("GetPoints 5000     120 KB in", 300, lambda: obj.GetPoints(robolink.FEATURE_POINT)),
-    ("ProjectPoints 2000 48 KB out", 300, lambda: RDK.ProjectPoints(mat, None, robolink.PROJECTION_NONE)),
+    ("ProjectPoints 2000 48 KB out, 96 KB in", 300, lambda: RDK.ProjectPoints(mat, surface, robolink.PROJECTION_CLOSEST)),
 ]
 
 results = {}
