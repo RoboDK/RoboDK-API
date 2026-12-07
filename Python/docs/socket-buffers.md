@@ -90,7 +90,11 @@ The rule: **build the command with the `_send_*` helpers and read the reply with
 on a socket and on a custom communication object without knowing which one it has.
 
 - Raw bytes, such as the contents of a file, go out through `self._tx(data)` and come in through
-  `self._rec_exact(nbytes)`.
+  `self._rec_exact(nbytes)`. A block of at least 64 KB handed to `_tx` is passed straight to the connection
+  instead of being copied into the queue, so sending a file costs no copy of its contents.
+- Something large that is not kept in memory, such as a file being saved, comes in through
+  `self._rec_into(write, nbytes)`: it hands each piece to `write` as it arrives instead of returning the whole.
+  Unlike the other receivers it cannot be resumed, because what it has written is gone from the connection.
 - A command that has no reply ends with `self._tx_flush()`. Otherwise it waits in the buffer for the next command.
 - `self.COM.settimeout(...)` around a slow reply is fine: it does not move data.
 - Code that replaces `self.COM` with another connection calls `self._rx_reset()`.

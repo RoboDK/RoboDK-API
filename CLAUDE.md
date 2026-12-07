@@ -113,7 +113,7 @@ Python/
 
 **Movement types:** `MoveJ` (joint), `MoveL` (linear), `MoveC` (circular arc) — same method names across all languages.
 
-**Adding or extending an API call (Python):** in `robolink.py` or in a subclass of `Robolink`, build the command with the `_send_*` helpers and read the reply with the `_rec_*` helpers and `_check_status`, under `self._lock`. Raw bytes go through `_tx(data)` and `_rec_exact(n)`; a command with no reply ends with `_tx_flush()`. Never call `self.COM.send`, `self.COM.recv` or `self.COM.flush` directly: it bypasses the send and receive buffers and breaks custom `com_object` transports (WebSockets). `FileSet`/`FileGet` are the worked example; the rule and the `com_object` contract are in `Python/docs/socket-buffers.md`.
+**Adding or extending an API call (Python):** in `robolink.py` or in a subclass of `Robolink`, build the command with the `_send_*` helpers and read the reply with the `_rec_*` helpers and `_check_status`, under `self._lock`. Raw bytes go through `_tx(data)` and `_rec_exact(n)`, or `_rec_into(write, n)` to stream a large reply straight into a file; a command with no reply ends with `_tx_flush()`. Never call `self.COM.send`, `self.COM.recv` or `self.COM.flush` directly: it bypasses the send and receive buffers and breaks custom `com_object` transports (WebSockets). `FileSet`/`FileGet` are the worked example; the rule and the `com_object` contract are in `Python/docs/socket-buffers.md`.
 
 **TypeScript async:** All I/O methods return `Promise`; every call must be `await`-ed.
 

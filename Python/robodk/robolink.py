@@ -1107,10 +1107,17 @@ class Robolink:
         segment, when the reply is awaited (_rx_recv) or when _tx_flush is called. The send buffer also makes a
         command independent of the Nagle algorithm, which may otherwise hold back a small second segment until the
         first one is acknowledged (see NODELAY). Same approach as BufferedSocketAdapter of the C# API."""
-        if self._txbuf is None:
-            self._txbuf = bytearray()
-        self._txbuf += data
-        if len(self._txbuf) >= self._TX_FLUSH_SIZE:
+        buf = self._txbuf
+        if buf is None:
+            if len(data) >= self._TX_FLUSH_SIZE:
+                # A large block with nothing queued in front of it: the contents of a file, a mesh, a big matrix.
+                # Hand it over as it is. Going through the queue would copy it twice for nothing.
+                self._txbuf = data
+                self._tx_push()
+                return
+            self._txbuf = buf = bytearray()
+        buf += data
+        if len(buf) >= self._TX_FLUSH_SIZE:
             self._tx_push()
 
     def _tx_push(self):
@@ -1122,7 +1129,10 @@ class Robolink:
         if not buf:
             return
         self._txbuf = None
-        data = bytes(buf)
+        # A bytearray is copied into bytes: a communication object that only queues what it is given keeps the
+        # object, and the next command would write into the buffer it is holding. A large block handed over by _tx
+        # is already bytes and is passed on as it is.
+        data = bytes(buf) if type(buf) is bytearray else buf
         total = len(data)
         self._tx_pushed = True
         sent = self.COM.send(data)
@@ -1213,6 +1223,35 @@ class Robolink:
         buf = b''.join(pieces)
         self._rxbuf = buf[nbytes:]
         return buf[:nbytes]
+
+    def _rec_into(self, write, nbytes: int):
+        """Receives nbytes bytes and hands them to write() piece by piece, as they arrive.
+
+        For a large transfer, such as the contents of a file: no more than one piece is held in memory, and the
+        pieces are never joined into one value as _rec_exact has to do. write is typically the write method of a
+        file opened in binary mode.
+
+        Unlike the other receivers this one cannot be resumed: what it has handed to write() is gone from the
+        connection, so a timeout in the middle leaves the transfer incomplete and the connection out of step."""
+        remaining = nbytes
+        buf = self._rxbuf
+        if buf:
+            if len(buf) > remaining:
+                self._rxbuf = buf[remaining:]
+                buf = buf[:remaining]
+            else:
+                self._rxbuf = b''
+            write(buf)
+            remaining -= len(buf)
+        while remaining > 0:
+            # Never ask for the whole of a large file at once: a communication object that is not a socket is asked
+            # for what is requested here, and it has to answer with one message
+            data = self._rx_recv(min(remaining, self._RX_MAX))
+            if len(data) > remaining:  # a socket is asked for at least 4 KB: keep what belongs to the next value
+                self._rxbuf = data[remaining:]
+                data = data[:remaining]
+            write(data)
+            remaining -= len(data)
 
     def _send_item(self, item: Union[int, 'Item']):
         """Sends an item pointer"""
@@ -2794,11 +2833,8 @@ class Robolink:
                 file_size = self._rec_int()
                 if file_size > 0:
                     with open(path_file_local, 'wb') as file:
-                        remaining = file_size
-                        while remaining > 0:
-                            data = self._rec_exact(min(remaining, 65536))
-                            file.write(data)
-                            remaining -= len(data)
+                        # Straight from the connection into the file: the contents are never held whole in memory
+                        self._rec_into(file.write, file_size)
 
                 # RoboDK sends no file and a warning that tells why if it could not save the file
                 self._check_status()

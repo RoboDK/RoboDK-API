@@ -221,27 +221,49 @@ class _Channel:
         self.close_after = False  # set by a command after which RoboDK closes the connection
 
     def _more(self):
+        """Receives the next piece from the connection (one whole message with frames) and returns it. The caller
+        puts it in the buffer: appending here would copy the buffer for every piece, which turns reading a large
+        file into minutes of copying (the same reason _rec_exact of the API collects the pieces in a list)."""
         if self.frames:
             size = struct.unpack('>I', _recv_exactly(self.conn, 4))[0]
             data = _recv_exactly(self.conn, size)
         else:
-            data = self.conn.recv(65536)
+            data = self.conn.recv(1 << 20)
             if not data:
                 raise EOFError('connection closed')
-        self.buf += data
         return data
 
     def read(self, nbytes):
-        while len(self.buf) < nbytes:
-            self._more()
-        data, self.buf = self.buf[:nbytes], self.buf[nbytes:]
-        return data
+        buf = self.buf
+        if len(buf) >= nbytes:
+            self.buf = buf[nbytes:]
+            return buf[:nbytes]
+        pieces = [buf]
+        have = len(buf)
+        while have < nbytes:
+            data = self._more()
+            pieces.append(data)
+            have += len(data)
+        buf = b''.join(pieces)
+        self.buf = buf[nbytes:]
+        return buf[:nbytes]
 
     def read_line(self):
-        while b'\n' not in self.buf:
-            self._more()
-        line, self.buf = self.buf.split(b'\n', 1)
-        return line.decode('utf-8')
+        buf = self.buf
+        i = buf.find(b'\n')
+        if i >= 0:
+            self.buf = buf[i + 1:]
+            return buf[:i].decode('utf-8')
+        pieces = [buf]
+        while True:
+            data = self._more()
+            i = data.find(b'\n')
+            if i >= 0:
+                break
+            pieces.append(data)
+        pieces.append(data[:i])
+        self.buf = data[i + 1:]
+        return b''.join(pieces).decode('utf-8')
 
     def read_int(self):
         return struct.unpack('>i', self.read(4))[0]

@@ -242,6 +242,73 @@ def bare_client(com):
     return RDK
 
 
+class RecordingCOM:
+    """Keeps every object handed to send(), so a test can see whether it was copied or passed on as it is."""
+
+    def __init__(self, reply=b''):
+        self.sent = []
+        self._reply = reply
+
+    def send(self, data):
+        self.sent.append(data)
+        return len(data)
+
+    def recv(self, nbytes):
+        data, self._reply = self._reply[:nbytes], self._reply[nbytes:]
+        return data
+
+    def settimeout(self, timeout):
+        pass
+
+    def close(self):
+        pass
+
+
+class TestRawBlocks(unittest.TestCase):
+    """_tx with a large block and _rec_into: what FileSet and FileGet move the contents of a file with."""
+
+    def test_large_block_is_passed_on_without_a_copy(self):
+        com = RecordingCOM()
+        RDK = bare_client(com)
+        block = b'x' * robolink.Robolink._TX_FLUSH_SIZE
+        RDK._tx(block)
+        self.assertEqual(len(com.sent), 1, 'a large block should leave on its own')
+        self.assertIs(com.sent[0], block, 'the block was copied into the queue instead of being passed on')
+        self.assertIsNone(RDK._txbuf)
+
+    def test_a_block_behind_a_header_keeps_its_place(self):
+        # What FileSet does for RoboDK for Web: the command, then the contents of the file, all in order
+        com = RecordingCOM()
+        RDK = bare_client(com)
+        RDK._send_line('FileRecvBin')
+        RDK._tx(b'A' * 100000)
+        RDK._tx(b'B' * 100000)
+        RDK._tx_flush()
+        sent = b''.join(bytes(piece) for piece in com.sent)
+        self.assertEqual(sent, b'FileRecvBin\n' + b'A' * 100000 + b'B' * 100000)
+
+    def test_rec_into_writes_the_pieces_and_keeps_the_rest(self):
+        # 1 MB in pieces, followed by the status of the command: the status must stay for the next receiver
+        payload = bytes(random.Random(5).getrandbits(8) for _ in range(4096)) * 256
+        com = fake.PiecesCOM(payload + pack_int(0), piece=1460)
+        RDK = bare_client(com)
+        pieces = []
+        RDK._rec_into(pieces.append, len(payload))
+        self.assertEqual(b''.join(pieces), payload)
+        self.assertGreater(len(pieces), 1, 'the pieces should be handed over as they arrive')
+        self.assertEqual(RDK._rec_int(), 0, 'what followed the block was lost')
+
+    def test_rec_into_from_the_buffer_only(self):
+        # The whole block is already in the receive buffer: no recv() at all, and the rest stays
+        com = RecordingCOM()
+        RDK = bare_client(com)
+        RDK._rxbuf = b'abcdef' + pack_int(7)
+        pieces = []
+        RDK._rec_into(pieces.append, 6)
+        self.assertEqual(b''.join(pieces), b'abcdef')
+        self.assertEqual(RDK._rec_int(), 7)
+
+
 class TestLargeAndSlowReplies(unittest.TestCase):
 
     def test_large_reply_in_small_pieces_is_not_copied_for_every_piece(self):
