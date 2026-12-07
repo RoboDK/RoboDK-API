@@ -839,6 +839,21 @@ def EmbedWindow(window_name: str, docked_name: str = None, size_w: int = -1, siz
     t.start()
 
 
+# Precompiled wire formats (big endian): compiling once saves a format parse per field received
+_STRUCT_INT = struct.Struct('>i')
+_STRUCT_ITEM = struct.Struct('>Qi')  # item pointer followed by item type
+_STRUCT_POSE = struct.Struct('>16d')
+_STRUCT_XYZ = struct.Struct('>3d')
+
+
+def _mat_from_rows(rows: List[List[float]]) -> robomath.Mat:
+    """Builds a Mat over rows that are known to be well formed (same length, all numbers), skipping the checks and
+    copies of Mat.__init__. Only for data decoded from the wire. rows is the only attribute of a Mat."""
+    mat = robomath.Mat.__new__(robomath.Mat)
+    mat.rows = rows
+    return mat
+
+
 class Robolink:
     """
     The Robolink class is the link to RoboDK and allows creating macros for Robodk, simulate applications and generate programs offline.
@@ -1136,11 +1151,12 @@ class Robolink:
     def _rec_exact(self, nbytes: int) -> bytes:
         """Receives exactly nbytes bytes. recv() may return fewer bytes than requested (the rest is still in transit),
         so read until the whole message arrived."""
-        while len(self._rxbuf) < nbytes:
-            self._rx_fill(nbytes - len(self._rxbuf))  # a large matrix is fetched in one call, not in 4 KB pieces
-        data = self._rxbuf[:nbytes]
-        self._rxbuf = self._rxbuf[nbytes:]
-        return data
+        buf = self._rxbuf
+        while len(buf) < nbytes:
+            self._rx_fill(nbytes - len(buf))  # a large matrix is fetched in one call, not in 4 KB pieces
+            buf = self._rxbuf
+        self._rxbuf = buf[nbytes:]
+        return buf[:nbytes]
 
     def _send_item(self, item: Union[int, 'Item']):
         """Sends an item pointer"""
@@ -1152,12 +1168,9 @@ class Robolink:
         self._tx(struct.pack('>Q', item))  #q=unsigned long long (64 bits), d=float64
 
     def _rec_item(self) -> 'Item':
-        """Receives an item pointer"""
-        buffer = self._rec_exact(8)
-        item = struct.unpack('>Q', buffer)  #q=unsigned long long (64 bits), d=float64
-        buffer2 = self._rec_exact(4)
-        itemtype = struct.unpack('>i', buffer2)
-        return Item(self, item[0], itemtype[0])
+        """Receives an item pointer (64 bits) followed by its type (32 bits)"""
+        item, itemtype = _STRUCT_ITEM.unpack(self._rec_exact(12))
+        return Item(self, item, itemtype)
 
     def _send_bytes(self, data: Union[bytes, str]):
         """Sends a byte array"""
@@ -1196,16 +1209,9 @@ class Robolink:
         self._tx(data_all)
 
     def _rec_pose(self) -> robomath.Mat:
-        """Receives a pose (4x4 matrix)"""
-        posebytes = self._rec_exact(16 * 8)
-        posenums = struct.unpack('>16d', posebytes)
-        pose = robomath.Mat(4, 4)
-        cnt = 0
-        for j in range(4):
-            for i in range(4):
-                pose.rows[i][j] = posenums[cnt]
-                cnt = cnt + 1
-        return pose
+        """Receives a pose (4x4 matrix), sent column by column"""
+        v = _STRUCT_POSE.unpack(self._rec_exact(16 * 8))
+        return _mat_from_rows([list(v[0::4]), list(v[1::4]), list(v[2::4]), list(v[3::4])])
 
     def _send_xyz(self, pos: List[float]):
         """Sends an xyz vector"""
@@ -1216,12 +1222,7 @@ class Robolink:
 
     def _rec_xyz(self) -> List[float]:
         """Receives an xyz vector"""
-        posbytes = self._rec_exact(3 * 8)
-        posnums = struct.unpack('>3d', posbytes)
-        pos = [0, 0, 0]
-        for i in range(3):
-            pos[i] = posnums[i]
-        return pos
+        return list(_STRUCT_XYZ.unpack(self._rec_exact(3 * 8)))
 
     def _send_int(self, num: int):
         """Sends an int (32 bits)"""
@@ -1233,9 +1234,7 @@ class Robolink:
 
     def _rec_int(self) -> int:
         """Receives an int (32 bits)"""
-        buffer = self._rec_exact(4)
-        num = struct.unpack('>i', buffer)
-        return num[0]
+        return _STRUCT_INT.unpack(self._rec_exact(4))[0]
 
     def _send_array(self, values: Union[List, robomath.Mat]):
         """Sends an array of doubles"""
@@ -1252,14 +1251,13 @@ class Robolink:
         return struct.pack('>i', nval) + struct.pack('>' + str(nval) + 'f', *values)
 
     def _rec_array(self) -> robomath.Mat:
-        """Receives an array of doubles"""
+        """Receives an array of doubles, as a column vector (n x 1 Mat)"""
         nvalues = self._rec_int()
         if nvalues > 0:
-            buffer = self._rec_exact(8 * nvalues)
-            values = list(struct.unpack('>' + str(nvalues) + 'd', buffer))
+            values = struct.unpack('>' + str(nvalues) + 'd', self._rec_exact(8 * nvalues))
         else:
-            values = [0]
-        return robomath.Mat(values)
+            values = (0,)
+        return _mat_from_rows([[v] for v in values])
 
     def _send_matrix(self, mat: robomath.Mat):
         """Sends a 2 dimensional matrix (nxm)"""
@@ -1295,16 +1293,10 @@ class Robolink:
         size2 = self._rec_int()
         recvsize = size1 * size2 * 8
         if recvsize > 0:
-            matnums = struct.unpack('>' + str(size1 * size2) + 'd', self._rec_exact(recvsize))
-            mat = robomath.Mat(size1, size2)
-            cnt = 0
-            for j in range(size2):
-                for i in range(size1):
-                    mat.rows[i][j] = matnums[cnt]
-                    cnt = cnt + 1
-        else:
-            mat = robomath.Mat(0, 0)
-        return mat
+            # Sent column by column: element (i, j) is at index j * size1 + i, so row i is every size1-th value from i
+            v = struct.unpack('>' + str(size1 * size2) + 'd', self._rec_exact(recvsize))
+            return _mat_from_rows([list(v[i::size1]) for i in range(size1)])
+        return robomath.Mat(0, 0)
 
     def _moveX(self, target: Union['Item', List[float], robomath.Mat], itemrobot: 'Item', movetype: int, blocking: bool = True):
         """Performs a linear or joint movement. Use MoveJ or MoveL instead."""
