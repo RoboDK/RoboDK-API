@@ -875,7 +875,7 @@ class Robolink:
     :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
     :type quit_on_close: bool
     :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication.
-    :param skipstatus: Skip the status flag for operations that only wait for the command response status and do not return anything (assumes the command always completes successfully).
+    :param skipstatus: Skip the status flag for operations that only wait for the command response status and do not return anything (assumes the command always completes successfully). RoboDK (up to 6.2.3 at least) keeps this setting per RoboDK instance, not per connection: once a connection with skipstatus=True has connected, RoboDK stops sending the status to every other API connection for those operations as well, and they time out waiting for it. Do not mix skipstatus connections and regular ones on the same RoboDK.
     :type skipstatus: bool
 
 
@@ -1408,7 +1408,7 @@ class Robolink:
         :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
         :type quit_on_close: bool
         :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication.
-        :param skipstatus: Skip the status flag for operations that only wait for the command response status and do not return anything (assumes the command always completes successfully).
+        :param skipstatus: Skip the status flag for operations that only wait for the command response status and do not return anything (assumes the command always completes successfully). RoboDK (up to 6.2.3 at least) keeps this setting per RoboDK instance, not per connection: once a connection with skipstatus=True has connected, RoboDK stops sending the status to every other API connection for those operations as well, and they time out waiting for it. Do not mix skipstatus connections and regular ones on the same RoboDK.
         :type skipstatus: bool
         """
         self._SkipStatus = skipstatus
