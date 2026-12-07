@@ -123,6 +123,19 @@ part of `Robolink` now, written with the helpers only, and serve as the worked e
   station, so `FileSet` refuses to send anything else than a station without a `path_remote`. It also refuses an
   empty file, which RoboDK desktop never acknowledges.
 
+### What is different on RoboDK for Web
+
+Measured against a live browser tab, and explained by RoboDK's own `FileReadBin`:
+
+- **A success means received, not loaded.** RoboDK answers `STAT_OK` before it writes the file and before it loads
+  it, then loads it from a timer. Nothing in the reply says whether the load worked. Watch the station if you need
+  to know. A station file replaces the station, often with items of the same names, so compare the whole item list
+  and the station name, not just the names that appeared.
+- **`attach_to` is ignored.** The browser build picks the parent from the mouse cursor, and that lookup is compiled
+  out there, so the item sent over the wire is dropped.
+- **The browser tab has to stay visible.** See below.
+- A load takes a moment after the reply: about 1 s for a station and about 2 s for an object on a local connection.
+
 ## Gains
 
 Measured with `Python/tests/bench_api.py` against RoboDK 6.2.3 on Windows 11, Python 3.12, rendering off, as the
@@ -206,6 +219,23 @@ These are in RoboDK, not in the API.
   one, items of the first station are refused as invalid until `setActiveStation` makes it active again.
 - A file sent without `path_remote` that is not a station is saved as a `.rdk` and RoboDK does not answer for the
   60 s that `FileSet` waits. `FileSet` now refuses that case before sending.
+
+### RoboDK for Web stops running when its tab is not visible
+
+This one costs hours if you do not know it, so it is worth stating plainly: **the browser tab running RoboDK for Web
+must stay visible while a script drives it.** A hidden tab stops answering the API within about a minute, and the
+script then blocks until it times out. Bringing the tab back to the front makes the whole backlog run at once.
+
+The cause is the browser, not the API. RoboDK for Web is Qt for WebAssembly, single threaded and without Asyncify.
+Its event loop is scheduled by `requestAnimationFrame` and its timers by `setTimeout`. A browser suspends
+`requestAnimationFrame` entirely for a hidden tab and clamps `setTimeout` to one second, then to once a minute after
+a few minutes. Nothing in the page re-pumps it, so commands that need an event loop pass never finish and the timer
+that loads a received file never fires. The relay server makes it look permanent: it marks the instance busy when it
+forwards a command and clears that only when RoboDK answers, with no timeout, so every later request queues behind
+the one that stalled.
+
+Two consequences for a script: give the connection a real timeout so a stalled tab raises instead of hanging
+forever, and do not trust a `FileSet` that reports success while the tab was hidden.
 
 ## Verification
 

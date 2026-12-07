@@ -2718,10 +2718,12 @@ class Robolink:
         :type load_file: bool
         :param attach_to: item to attach the loaded file to (optional, not used by RoboDK for Web)
         :type attach_to: :class:`.Item`
-        :param close_stations: when the file is a station (RDK file), close the stations that are open in RoboDK before sending it, without saving them (default). This frees the memory of the computer that receives the file. Set to False to keep them open.
+        :param close_stations: when the file is a station (RDK file), close the stations that are open in RoboDK before sending it, without saving them (default). This frees the memory of the computer that receives the file. Set to False to keep them open. They are closed before the file is sent, so on RoboDK for Web, where RoboDK cannot report whether it loaded the file, a load that does not happen leaves no station open: pass False if that matters more than the memory.
         :type close_stations: bool
 
         The desktop version of RoboDK closes the connection after it receives a file. This function then connects again (see :func:`~robodk.robolink.Robolink.NewLink`): items retrieved before remain valid.
+
+        .. warning:: On RoboDK for Web, returning successfully means that RoboDK received the file, not that it loaded it. RoboDK answers before it writes the file and before it loads it, so there is no result of the load to report. Check that the station changed if you need to be sure. For the same reason attach_to is ignored there, and the browser tab must stay visible: a tab that is not visible has its timers stopped by the browser, so RoboDK stops answering the API and never runs the load.
 
         Example:
 
