@@ -32,6 +32,7 @@ More information about the RoboDK API for Python here:
 # --------------------------------------------
 import sys
 from robodk import robomath
+import socket
 import struct
 import os
 import time
@@ -874,7 +875,7 @@ class Robolink:
     :type close_std_out: bool
     :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
     :type quit_on_close: bool
-    :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication.
+    :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication. The class is created without arguments and must provide connect((ip, port)), settimeout(seconds), close(), send(data) and recv(nbytes). recv is asked for exactly the bytes needed. A class whose send only queues the data must send what is queued when recv is called, and in a flush() method that is called after a command that has no reply.
     :param skipstatus: Skip the status flag for operations that only wait for the command response status and do not return anything (assumes the command always completes successfully). RoboDK (up to 6.2.3 at least) keeps this setting per RoboDK instance, not per connection: once a connection with skipstatus=True has connected, RoboDK stops sending the status to every other API connection for those operations as well, and they time out waiting for it. Do not mix skipstatus connections and regular ones on the same RoboDK.
     :type skipstatus: bool
 
@@ -972,9 +973,11 @@ class Robolink:
 
     DEBUG: bool = False  # Debug output through console
     COM = None  # tcpip com
-    _rxbuf = b''  # bytes received from RoboDK and not consumed yet (see _rx_fill)
+    _rxbuf = b''  # bytes received from RoboDK and not consumed yet (see _rx_recv)
     _txbuf = None  # bytes to send to RoboDK, not sent yet (see _tx); a bytearray once used
+    _tx_pushed = False  # True when COM.send() was called and COM was not asked to flush or to receive since
     _TX_FLUSH_SIZE = 65536  # send right away once this much is queued (a large matrix or mesh)
+    _RX_MAX = 1048576  # the most a socket is asked for in one recv()
     _lock = None
     ARGUMENTS: List[str] = []  # Command line arguments to RoboDK, such as /NOSPLASH /NOSHOW to not display RoboDK. It has no effect if RoboDK is already running.
     CLOSE_STD_OUT: bool = False  # Close standard output for roboDK (RoboDK console output will no longer be visible)
@@ -1097,64 +1100,117 @@ class Robolink:
         connection must not be sent to the next one."""
         self._rxbuf = b''
         self._txbuf = None
+        self._tx_pushed = False
 
     def _tx(self, data: bytes):
         """Queues bytes for RoboDK. A command and its parameters are sent together, in one system call and one TCP
-        segment, when the reply is awaited (_rx_fill) or when _tx_flush is called. The send buffer also makes a
+        segment, when the reply is awaited (_rx_recv) or when _tx_flush is called. The send buffer also makes a
         command independent of the Nagle algorithm, which may otherwise hold back a small second segment until the
         first one is acknowledged (see NODELAY). Same approach as BufferedSocketAdapter of the C# API."""
         if self._txbuf is None:
             self._txbuf = bytearray()
         self._txbuf += data
         if len(self._txbuf) >= self._TX_FLUSH_SIZE:
-            self._tx_flush()
+            self._tx_push()
 
-    def _tx_flush(self):
-        """Sends everything queued by _tx. Call it after a command that does not wait for a reply (skipstatus)."""
+    def _tx_push(self):
+        """Hands everything queued by _tx to the communication object, in one send() call.
+
+        A socket may take only part of a large payload: the rest is sent in further calls. A custom communication
+        object that queues the data itself (a websocket wrapper) takes everything and may return None."""
         buf = self._txbuf
         if not buf:
             return
         self._txbuf = None
         data = bytes(buf)
         total = len(data)
-        sent = 0
-        while sent < total:
-            # send() may send less than asked. A custom COM object may also send everything and return None.
+        self._tx_pushed = True
+        sent = self.COM.send(data)
+        while type(sent) is int and 0 < sent < total:
             n = self.COM.send(data[sent:sent + self._TX_FLUSH_SIZE])
-            if n is None:
+            if type(n) is not int or n <= 0:
                 break
             sent += n
 
-    def _rx_fill(self, want: int = 4096):
-        """Receives more data into the buffer: one recv() of as many bytes as are ready (at least want is requested).
-        All reading goes through this buffer: _rec_line and _rec_exact slice from it, and every other _rec_* function
-        is built on those two. A string reply thus costs one system call instead of one per character.
+    def _tx_flush(self):
+        """Sends everything queued by _tx. Call it after a command that does not wait for a reply (skipstatus).
+
+        A custom communication object that queues in send() is told to send through its flush(), if it has one and
+        if it was given anything since the last time it sent."""
+        self._tx_push()
+        if self._tx_pushed:
+            self._tx_pushed = False
+            flush = getattr(self.COM, 'flush', None)
+            if flush is not None:
+                flush()
+
+    def _rx_recv(self, want: int) -> bytes:
+        """Receives data from RoboDK with one recv(), after sending the command that may still be queued.
+        All reading goes through here: _rec_line and _rec_exact are built on it, and every other _rec_* function is
+        built on those two.
+
+        A socket is asked for more than is needed (at least 4 KB), and what comes beyond the current field stays
+        in _rxbuf for the next one: a whole reply costs one system call instead of one per field or per character.
+        A custom communication object is asked for exactly the bytes needed, as it always was: such an object may
+        not cope with a request for more than the reply holds.
 
         recv() returns no bytes once the connection is closed (RoboDK was closed or it crashed): raise then, or a
         loop that waits for the missing bytes never ends."""
-        self._tx_flush()  # the reply we are about to wait for is to a command that may still be queued
-        data = self.COM.recv(max(want, 4096))
+        self._tx_push()
+        self._tx_pushed = False  # an object that queues in send() sends what it holds when asked to receive
+        com = self.COM
+        if isinstance(com, socket.socket):
+            want = min(max(want, 4096), self._RX_MAX)
+        data = com.recv(want)
         if not data:
             raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
-        self._rxbuf += data
+        return data
 
     def _rec_line(self) -> str:
         """Receives a string. It reads until if finds LF (\\n)"""
-        while True:
-            i = self._rxbuf.find(b'\n')
-            if i >= 0:
-                line = self._rxbuf[:i]
-                self._rxbuf = self._rxbuf[i + 1:]
-                return str(line.decode('utf-8'))  # python 2 and python 3 compatible
-            self._rx_fill()
+        buf = self._rxbuf
+        i = buf.find(b'\n')
+        if i >= 0:
+            self._rxbuf = buf[i + 1:]
+            return str(buf[:i].decode('utf-8'))  # python 2 and python 3 compatible
+        # The line is not complete: collect what arrives in a list and join once (appending to a byte string copies
+        # it every time), looking for the end of the line in the new data only.
+        pieces = [buf]
+        self._rxbuf = b''
+        try:
+            while True:
+                data = self._rx_recv(1)
+                i = data.find(b'\n')
+                if i >= 0:
+                    break
+                pieces.append(data)
+        except BaseException:
+            self._rxbuf = b''.join(pieces)  # a timeout: what arrived so far is kept for the next attempt
+            raise
+        pieces.append(data[:i])
+        self._rxbuf = data[i + 1:]
+        return str(b''.join(pieces).decode('utf-8'))
 
     def _rec_exact(self, nbytes: int) -> bytes:
         """Receives exactly nbytes bytes. recv() may return fewer bytes than requested (the rest is still in transit),
         so read until the whole message arrived."""
         buf = self._rxbuf
-        while len(buf) < nbytes:
-            self._rx_fill(nbytes - len(buf))  # a large matrix is fetched in one call, not in 4 KB pieces
-            buf = self._rxbuf
+        have = len(buf)
+        if have >= nbytes:
+            self._rxbuf = buf[nbytes:]
+            return buf[:nbytes]
+        # Collect the pieces in a list and join once: a large reply may arrive in thousands of pieces
+        pieces = [buf]
+        self._rxbuf = b''
+        try:
+            while have < nbytes:
+                data = self._rx_recv(nbytes - have)  # a large matrix is asked for in one call, not in 4 KB pieces
+                pieces.append(data)
+                have += len(data)
+        except BaseException:
+            self._rxbuf = b''.join(pieces)  # a timeout: what arrived so far is kept for the next attempt
+            raise
+        buf = b''.join(pieces)
         self._rxbuf = buf[nbytes:]
         return buf[:nbytes]
 
@@ -1407,7 +1463,7 @@ class Robolink:
         :type close_std_out: bool or function
         :param quit_on_close: Close RoboDK when this instance of Robolink disconnect. It has no effect if RoboDK is already running.
         :type quit_on_close: bool
-        :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication.
+        :param com_object: Custom communication class (allows using WebSockets or other custom implementations). It defaults to socket communication. The class is created without arguments and must provide connect((ip, port)), settimeout(seconds), close(), send(data) and recv(nbytes). recv is asked for exactly the bytes needed. A class whose send only queues the data must send what is queued when recv is called, and in a flush() method that is called after a command that has no reply.
         :param skipstatus: Skip the status flag for operations that only wait for the command response status and do not return anything (assumes the command always completes successfully). RoboDK (up to 6.2.3 at least) keeps this setting per RoboDK instance, not per connection: once a connection with skipstatus=True has connected, RoboDK stops sending the status to every other API connection for those operations as well, and they time out waiting for it. Do not mix skipstatus connections and regular ones on the same RoboDK.
         :type skipstatus: bool
         """
@@ -1530,8 +1586,11 @@ class Robolink:
         """Verify that we are connected to the RoboDK API server"""
         # Imortant! this should not thread locked
         use_new_version = True
-        if self._SkipStatus:
+        if self._SkipStatus and self._is_web():
             # To do: Remove on future versions when RoboDK for Web supports it
+            # Only for RoboDK for Web. This handshake has no reply with skipstatus, and the desktop version of
+            # RoboDK (6.2.2) does not answer a command that arrives right behind it: there, the handshake below
+            # sets skipstatus as well and RoboDK replies to it before the first command is sent.
             use_new_version = False
 
         if use_new_version:
@@ -1578,6 +1637,11 @@ class Robolink:
             raise Exception("This function is unavailable. Update RoboDK to use this API feature: https://robodk.com/download")
         return True
 
+    def _is_web(self) -> bool:
+        """True if this object talks to RoboDK for Web: robodk_ip is then the address of a websocket (ws:// or wss://)
+        and com_object a websocket communication class. A few commands have a different layout there."""
+        return str(self.IP).lower().startswith(('ws://', 'wss://'))
+
     def Disconnect(self):
         """Stops the communication with RoboDK. If setRunMode is set to RUNMODE_MAKE_ROBOTPROG for offline programming, any programs pending will be generated."""
         if self.QUIT_ON_CLOSE and self.NEW_INSTANCE is not None:
@@ -1613,33 +1677,41 @@ class Robolink:
     def NewLink(self):
         """Reconnect the API using a different communication link."""
         try:
-            #if True:
             with self._lock:
-                import socket
-                #self.COM.close()
-                self._rx_reset()
-                if self._customCOM:
-                    self.COM = self._customCOM()
-                else:
-                    self.COM = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-
-                if self.NODELAY:
-                    self.COM.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-
-                self.COM.connect((self.IP, self.PORT))
-                connected = self._is_connected()
-                if not (connected > 0):
-                    if not self.CLOSE_STD_OUT:
-                        print("Failed to reconnect (1)")
-                    return
-
-                # Validate the connection
-                self._verify_connection()
-                self.COM.settimeout(self.TIMEOUT)
+                self._new_link()
 
         except Exception:
             if not self.CLOSE_STD_OUT:
-                print("Failed to reconnect (2)")
+                print("Failed to reconnect")
+
+    def _new_link(self):
+        """Replaces the connection with a new one to the same RoboDK. The caller holds the lock. It raises if
+        RoboDK can not be reached or does not answer the handshake.
+
+        The new connection is opened before the previous one is closed: RoboDK started with -EXIT_LAST_COM quits
+        when its last API connection closes."""
+        previous = self.COM
+        if self._customCOM:
+            com = self._customCOM()
+        else:
+            com = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+        if self.NODELAY:
+            com.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+        com.settimeout(self.TIMEOUT)
+        com.connect((self.IP, self.PORT))
+        self.COM = com
+        self._rx_reset()
+        try:
+            if not self._verify_connection():
+                raise ConnectionError('RoboDK did not accept the new connection')
+        finally:
+            if previous is not None:
+                try:
+                    previous.close()
+                except Exception:
+                    pass  # it was closed or lost already
 
     def isNewInstance(self) -> bool:
         return self.NEW_INSTANCE is not None
@@ -2010,6 +2082,20 @@ class Robolink:
             date_build = self._rec_line()
             self._check_status()
             return ver4
+
+    def FactorySettings(self) -> str:
+        """Reset the settings of RoboDK to their default values. It returns the name, version, build and release date of RoboDK as one string.
+
+        .. warning:: This changes the settings of the RoboDK application this object is connected to, and RoboDK saves its settings when it closes.
+
+        .. seealso:: :func:`~robodk.robolink.Robolink.Version`, :func:`~robodk.robolink.Robolink.Command`
+        """
+        with self._lock:
+            self._check_connection()
+            self._send_line('FactorySettings')
+            version = self._rec_line()
+            self._check_status()
+            return version
 
     def setWindowState(self, windowstate: int = WINDOWSTATE_NORMAL):
         """Set the state of the RoboDK window
@@ -2581,6 +2667,190 @@ class Robolink:
             self.COM.settimeout(max(60, self.TIMEOUT))
             self._check_status()
             self.COM.settimeout(self.TIMEOUT)
+
+    def FileSet(self, path_local: str, path_remote: str = '', load_file: bool = True, attach_to: 'Item' = 0, close_stations: bool = True) -> bool:
+        """Send a file from this computer to RoboDK and, optionally, load it. Unlike :func:`~robodk.robolink.Robolink.AddFile`, the contents of the file travel through the API: RoboDK does not need access to the file, so it can run on another computer (see the robodk_ip parameter of :class:`.Robolink`) or in a web browser (RoboDK for Web).
+
+        :param path_local: file to send (RDK, STEP, STL, ROBOT, ...). The largest file that can be sent is 2 GB.
+        :type path_local: str
+        :param path_remote: where RoboDK saves the file on its computer, with the extension of the file. It can be left empty to send a station (RDK file): RoboDK then saves it in its temporary folder. RoboDK for Web only uses the name of the file, which defaults to the name of path_local.
+        :type path_remote: str
+        :param load_file: load the file once it is received (default). Set to False to only save it as path_remote.
+        :type load_file: bool
+        :param attach_to: item to attach the loaded file to (optional, not used by RoboDK for Web)
+        :type attach_to: :class:`.Item`
+        :param close_stations: when the file is a station (RDK file), close the stations that are open in RoboDK before sending it, without saving them (default). This frees the memory of the computer that receives the file. Set to False to keep them open.
+        :type close_stations: bool
+
+        The desktop version of RoboDK closes the connection after it receives a file. This function then connects again (see :func:`~robodk.robolink.Robolink.NewLink`): items retrieved before remain valid.
+
+        Example:
+
+        .. code-block:: python
+
+            from robodk.robolink import *
+            RDK = Robolink('192.168.1.10')   # RoboDK running on another computer
+            RDK.FileSet('C:/Users/Name/Desktop/Station.rdk')
+
+        .. seealso:: :func:`~robodk.robolink.Robolink.FileGet`, :func:`~robodk.robolink.Robolink.FileSetRemote`, :func:`~robodk.robolink.Robolink.AddFile`
+        """
+        file_size = os.path.getsize(path_local)  # raises if there is no such file, before anything is sent
+        if file_size > 0x7FFFFFFF:
+            raise ValueError('The file is too large to send through the API (the limit is 2 GB): ' + path_local)
+
+        web = self._is_web()
+        is_station = path_local.lower().endswith('.rdk')
+        if not web:
+            if file_size == 0:
+                # RoboDK only answers once it has received something: it would never answer for an empty file
+                raise ValueError('The file is empty: ' + path_local)
+            if not path_remote and not is_station:
+                # Without a path RoboDK saves what it receives as a station (RDK file) and can not load it
+                raise ValueError('path_remote is required to send a file that is not a station (RDK file): the path, with the extension of the file, where RoboDK saves it on its computer')
+
+        if close_stations and is_station:
+            # Important to free memory before RoboDK loads another station
+            for station in self.getOpenStations():
+                station.Delete()
+
+        if web and not path_remote:
+            # RoboDK for Web finds out what the file is from the extension of this name
+            path_remote = os.path.basename(path_local)
+
+        with self._lock:
+            with open(path_local, 'rb') as file:
+                self._check_connection()
+                self._send_line('FileRecvBin')
+                self._send_line(path_remote)
+                self._send_int(file_size)
+                self._send_item(attach_to)
+                self._send_int(1 if load_file else 0)
+                if web:
+                    # One message: the size once more, then the file. The status comes after the file.
+                    self._tx(struct.pack('>I', file_size))
+                else:
+                    # RoboDK says if it can save the file, then it expects nothing but the file on this connection
+                    self._check_status()
+
+                remaining = file_size
+                while remaining > 0:
+                    data = file.read(min(remaining, self._TX_FLUSH_SIZE))
+                    if not data:
+                        break
+                    self._tx(data)
+                    remaining -= len(data)
+
+            if remaining > 0:
+                raise Exception('The file changed while it was being sent: ' + path_local)
+
+            # RoboDK answers once it has saved and loaded the file
+            self.COM.settimeout(max(60, self.TIMEOUT))
+            try:
+                if web:
+                    self._check_status()
+                else:
+                    reply = self._rec_line()
+                    if reply != 'Done':
+                        raise Exception('RoboDK did not confirm that it received the file. It replied: ' + reply)
+            finally:
+                self.COM.settimeout(self.TIMEOUT)
+
+            if not web:
+                # RoboDK closed this connection
+                self._new_link()
+
+        return True
+
+    def FileGet(self, path_file_local: str, station: 'Item' = 0, path_file_remote: str = '') -> bool:
+        """Retrieve a station or an item from RoboDK as a file saved on this computer. Unlike :func:`~robodk.robolink.Robolink.Save`, the contents of the file travel through the API: RoboDK can run on another computer (see the robodk_ip parameter of :class:`.Robolink`) or in a web browser (RoboDK for Web). It returns True if the file was received, False if RoboDK could not save it.
+
+        :param path_file_local: file to create on this computer
+        :type path_file_local: str
+        :param station: station or item to retrieve. Leave at 0 to retrieve the open station.
+        :type station: :class:`.Item`
+        :param path_file_remote: file name that tells RoboDK the format to save (RDK, STL, ROBOT, TOOL, ...). RoboDK only looks at the extension. It defaults to the name of path_file_local.
+        :type path_file_remote: str
+
+        Example:
+
+        .. code-block:: python
+
+            from robodk.robolink import *
+            RDK = Robolink('192.168.1.10')   # RoboDK running on another computer
+            RDK.FileGet('C:/Users/Name/Desktop/Station.rdk')
+
+        .. seealso:: :func:`~robodk.robolink.Robolink.FileSet`, :func:`~robodk.robolink.Robolink.FileGetRemote`, :func:`~robodk.robolink.Robolink.Save`
+        """
+        if not path_file_remote:
+            path_file_remote = os.path.basename(path_file_local)
+
+        with self._lock:
+            self._check_connection()
+            self._send_line('FileSendBin')
+            self._send_item(station)
+            self._send_line(path_file_remote)
+            self.COM.settimeout(max(60, self.TIMEOUT))  # RoboDK saves the file before it answers
+            try:
+                file_size = self._rec_int()
+                if file_size > 0:
+                    with open(path_file_local, 'wb') as file:
+                        remaining = file_size
+                        while remaining > 0:
+                            data = self._rec_exact(min(remaining, 65536))
+                            file.write(data)
+                            remaining -= len(data)
+
+                # RoboDK sends no file and a warning that tells why if it could not save the file
+                self._check_status()
+            finally:
+                self.COM.settimeout(self.TIMEOUT)
+
+            return file_size > 0
+
+    def FileSetRemote(self, ip_remote: str, path_remote: str = '') -> 'Robolink':
+        """Send the open station to another RoboDK, running on another computer, which loads it. It returns the link to that RoboDK.
+
+        :param ip_remote: IP of the computer that runs the RoboDK that receives the station
+        :type ip_remote: str
+        :param path_remote: where the other RoboDK saves the station on its computer (optional, see :func:`~robodk.robolink.Robolink.FileSet`)
+        :type path_remote: str
+
+        The RoboDK that receives the station closes the stations it has open, without saving them. It must be set to accept API connections from other computers.
+
+        .. seealso:: :func:`~robodk.robolink.Robolink.FileGetRemote`, :func:`~robodk.robolink.Robolink.FileSet`
+        """
+        import tempfile
+        handle, rdk_file = tempfile.mkstemp(prefix='RoboDK-Station-', suffix='.rdk')
+        os.close(handle)
+        try:
+            if not self.FileGet(rdk_file):
+                raise Exception('RoboDK could not save the open station')
+            rdk_remote = Robolink(ip_remote)
+            rdk_remote.FileSet(rdk_file, path_remote)
+            return rdk_remote
+        finally:
+            os.remove(rdk_file)
+
+    def FileGetRemote(self, ip_remote: str) -> bool:
+        """Retrieve the open station of another RoboDK, running on another computer, and load it in this RoboDK. The stations that are open are kept. It returns True if the station was retrieved and sent to this RoboDK.
+
+        :param ip_remote: IP of the computer that runs the RoboDK to retrieve the station from
+        :type ip_remote: str
+
+        .. seealso:: :func:`~robodk.robolink.Robolink.FileSetRemote`, :func:`~robodk.robolink.Robolink.FileGet`
+        """
+        import tempfile
+        handle, rdk_file = tempfile.mkstemp(prefix='RoboDK-Station-', suffix='.rdk')
+        os.close(handle)
+        try:
+            rdk_remote = Robolink(ip_remote)
+            received = rdk_remote.FileGet(rdk_file)
+            rdk_remote.Disconnect()
+            if not received:
+                return False
+            return self.FileSet(rdk_file, close_stations=False)
+        finally:
+            os.remove(rdk_file)
 
     def AddStation(self, name: str = 'New Station') -> 'Item':
         """Add a new empty station. It returns the station :class:`.Item` created.
