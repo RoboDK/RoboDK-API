@@ -166,5 +166,61 @@ class TestReceiveBuffer(unittest.TestCase):
         self.assertEqual(RDK._rxbuf, b'')
 
 
+class TestSendBuffer(unittest.TestCase):
+
+    def _wait_received(self, server, min_bytes):
+        deadline = time.time() + 5
+        while time.time() < deadline and sum(len(r) for r in server.received) < min_bytes:
+            time.sleep(0.01)
+        return b''.join(server.received)
+
+    def test_command_and_parameters_leave_as_one_send(self):
+        server = FakeRoboDK(pack_int(0), chunk_max=65536, delay=0, close_after=False)
+        RDK = server.connect_client()
+        RDK._send_line('G_Thetas')
+        RDK._send_item(77)
+        RDK._send_int(3)
+        RDK._send_array([1.5, 2.5])
+        self.assertEqual(server.received, [])  # nothing sent yet: the command is queued
+        self.assertEqual(RDK._rec_int(), 0)  # waiting for the reply flushes the queue first
+        expected = pack_line('G_Thetas') + struct.pack('>Q', 77) + pack_int(3) + pack_int(2) + pack_doubles([1.5, 2.5])
+        self.assertEqual(self._wait_received(server, len(expected)), expected)
+        self.assertEqual(len(server.received), 1, 'the command arrived in more than one piece: %r' % server.received)
+        RDK.COM.close()
+
+    def test_flush_sends_a_command_that_awaits_no_reply(self):
+        server = FakeRoboDK(b'', chunk_max=65536, delay=0, close_after=False)
+        RDK = server.connect_client()
+        RDK._send_line('RemoveStn')
+        self.assertEqual(server.received, [])
+        RDK._tx_flush()  # what the skipstatus paths do instead of waiting for a status
+        self.assertEqual(self._wait_received(server, 10), pack_line('RemoveStn'))
+        RDK._tx_flush()  # nothing queued: no send, no error
+        RDK.COM.close()
+
+    def test_large_payload_is_sent_without_waiting_for_a_reply(self):
+        server = FakeRoboDK(b'', chunk_max=65536, delay=0, close_after=False)
+        RDK = server.connect_client()
+        n = 20000  # 3 x 20000 doubles = 480 KB, well above the flush threshold
+        mat = robomath.Mat([[float(i), float(2 * i), float(3 * i)] for i in range(n)]).tr()
+        RDK._send_line('ProjectPoints')
+        RDK._send_matrix(mat)
+        RDK._tx_flush()
+        expected_len = len(pack_line('ProjectPoints')) + 8 + 3 * n * 8
+        got = self._wait_received(server, expected_len)
+        self.assertEqual(len(got), expected_len)
+        self.assertEqual(got[:len(pack_line('ProjectPoints')) + 8], pack_line('ProjectPoints') + pack_int(3) + pack_int(n))
+        self.assertEqual(struct.unpack('>d', got[-8:])[0], float(3 * (n - 1)))
+        RDK.COM.close()
+
+    def test_disconnect_forgets_queued_data(self):
+        server = FakeRoboDK(b'', chunk_max=65536, delay=0, close_after=False)
+        RDK = server.connect_client()
+        RDK._send_line('Pending')
+        RDK.Disconnect()  # flushes what it can, then forgets both buffers
+        self.assertIsNone(RDK._txbuf)
+        self.assertEqual(RDK._rxbuf, b'')
+
+
 if __name__ == '__main__':
     unittest.main()

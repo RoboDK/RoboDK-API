@@ -958,6 +958,8 @@ class Robolink:
     DEBUG: bool = False  # Debug output through console
     COM = None  # tcpip com
     _rxbuf = b''  # bytes received from RoboDK and not consumed yet (see _rx_fill)
+    _txbuf = None  # bytes to send to RoboDK, not sent yet (see _tx); a bytearray once used
+    _TX_FLUSH_SIZE = 65536  # send right away once this much is queued (a large matrix or mesh)
     _lock = None
     ARGUMENTS: List[str] = []  # Command line arguments to RoboDK, such as /NOSPLASH /NOSHOW to not display RoboDK. It has no effect if RoboDK is already running.
     CLOSE_STD_OUT: bool = False  # Close standard output for roboDK (RoboDK console output will no longer be visible)
@@ -1070,14 +1072,43 @@ class Robolink:
         """Sends a string of characters with a \\n"""
         string = string.replace('\n', '<br>')
         if sys.version_info[0] < 3:
-            self.COM.send(bytes(string + '\n'))  # Python 2.x only
+            self._tx(bytes(string + '\n'))  # Python 2.x only
         else:
-            self.COM.send(bytes(string + '\n', 'utf-8'))  # Python 3.x only
+            self._tx(bytes(string + '\n', 'utf-8'))  # Python 3.x only
 
     def _rx_reset(self):
-        """Forget any buffered data. Call whenever the socket changes: a reply of a previous connection must never be
-        served as the start of a reply of the new one."""
+        """Forget any buffered data, in both directions. Call whenever the socket changes: a reply of a previous
+        connection must never be served as the start of a reply of the new one, and a command queued for a dead
+        connection must not be sent to the next one."""
         self._rxbuf = b''
+        self._txbuf = None
+
+    def _tx(self, data: bytes):
+        """Queues bytes for RoboDK. A command and its parameters are sent together, in one system call and one TCP
+        segment, when the reply is awaited (_rx_fill) or when _tx_flush is called. The send buffer also makes a
+        command independent of the Nagle algorithm, which may otherwise hold back a small second segment until the
+        first one is acknowledged (see NODELAY). Same approach as BufferedSocketAdapter of the C# API."""
+        if self._txbuf is None:
+            self._txbuf = bytearray()
+        self._txbuf += data
+        if len(self._txbuf) >= self._TX_FLUSH_SIZE:
+            self._tx_flush()
+
+    def _tx_flush(self):
+        """Sends everything queued by _tx. Call it after a command that does not wait for a reply (skipstatus)."""
+        buf = self._txbuf
+        if not buf:
+            return
+        self._txbuf = None
+        data = bytes(buf)
+        total = len(data)
+        sent = 0
+        while sent < total:
+            # send() may send less than asked. A custom COM object may also send everything and return None.
+            n = self.COM.send(data[sent:sent + self._TX_FLUSH_SIZE])
+            if n is None:
+                break
+            sent += n
 
     def _rx_fill(self, want: int = 4096):
         """Receives more data into the buffer: one recv() of as many bytes as are ready (at least want is requested).
@@ -1086,6 +1117,7 @@ class Robolink:
 
         recv() returns no bytes once the connection is closed (RoboDK was closed or it crashed): raise then, or a
         loop that waits for the missing bytes never ends."""
+        self._tx_flush()  # the reply we are about to wait for is to a command that may still be queued
         data = self.COM.recv(max(want, 4096))
         if not data:
             raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
@@ -1113,11 +1145,11 @@ class Robolink:
     def _send_item(self, item: Union[int, 'Item']):
         """Sends an item pointer"""
         if isinstance(item, Item):
-            self.COM.send(struct.pack('>Q', item.item))  #q=unsigned long long (64 bits), d=float64
+            self._tx(struct.pack('>Q', item.item))  #q=unsigned long long (64 bits), d=float64
             return
         if item is None:
             item = 0
-        self.COM.send(struct.pack('>Q', item))  #q=unsigned long long (64 bits), d=float64
+        self._tx(struct.pack('>Q', item))  #q=unsigned long long (64 bits), d=float64
 
     def _rec_item(self) -> 'Item':
         """Receives an item pointer"""
@@ -1134,8 +1166,8 @@ class Robolink:
         if not isinstance(data, bytes):
             data = bytes(data)
 
-        self.COM.send(struct.pack('>I', len(data)))  #q=unsigned long long (64 bits), d=float64
-        self.COM.send(data)
+        self._tx(struct.pack('>I', len(data)))  #q=unsigned long long (64 bits), d=float64
+        self._tx(data)
 
     def _rec_bytes(self) -> bytes:
         """Receives a byte array"""
@@ -1145,7 +1177,7 @@ class Robolink:
 
     def _send_ptr(self, ptr_h: int):
         """Sends a generic pointer"""
-        self.COM.send(struct.pack('>Q', ptr_h))  #q=unsigned long long (64 bits), d=float64
+        self._tx(struct.pack('>Q', ptr_h))  #q=unsigned long long (64 bits), d=float64
 
     def _rec_ptr(self) -> int:
         """Receives a generic pointer"""
@@ -1161,7 +1193,7 @@ class Robolink:
         lst2 = list(map(list, zip(*pose.rows)))
         data = [struct.pack('>4d', *(lst2[i])) for i in range(4)]
         data_all = b''.join(data)
-        self.COM.send(data_all)
+        self._tx(data_all)
 
     def _rec_pose(self) -> robomath.Mat:
         """Receives a pose (4x4 matrix)"""
@@ -1180,7 +1212,7 @@ class Robolink:
         posbytes = b''
         for i in range(3):
             posbytes = posbytes + struct.pack('>d', pos[i])
-        self.COM.send(posbytes)
+        self._tx(posbytes)
 
     def _rec_xyz(self) -> List[float]:
         """Receives an xyz vector"""
@@ -1197,7 +1229,7 @@ class Robolink:
             num = round(num)
         elif not isinstance(num, int):
             num = num[0]
-        self.COM.send(struct.pack('>i', num))
+        self._tx(struct.pack('>i', num))
 
     def _rec_int(self) -> int:
         """Receives an int (32 bits)"""
@@ -1213,7 +1245,7 @@ class Robolink:
         self._send_int(nval)
         if nval > 0:
             data = struct.pack('>' + str(nval) + 'd', *values)
-            self.COM.send(data)
+            self._tx(data)
 
     def _send_array_float_data(self, values: List[float]):
         nval = len(values)
@@ -1247,12 +1279,7 @@ class Robolink:
         # list(map(list, zip(*mat.rows)))
         lst2 = list(map(list, zip(*mat.rows)))
         data = [struct.pack('>' + str(sz1) + 'd', *(lst2[i])) for i in range(sz2)]
-        data_all = b''.join(data)
-        data_size = len(data_all)
-        w = 0
-        b_sz = 4096 * 2
-        while w < data_size:
-            w += self.COM.send(data_all[w:min(w + b_sz, data_size)])
+        self._tx(b''.join(data))
 
     def _send_matrix_float_data(self, mat: robomath.Mat):
         """Sends a 2 dimensional matrix (nxm)"""
@@ -1521,7 +1548,7 @@ class Robolink:
 
             # still used for new version, do not uncomment these next 3 lines
             #if self._SkipStatus:
-            #    self.COM.flush()
+            #    self._tx_flush()
             #    return True
 
             response = self._rec_line()
@@ -1540,7 +1567,7 @@ class Robolink:
 
             #fprintf(self.COM, sprintf('%i %i'), self.SAFE_MODE, self.AUTO_UPDATE))# appends LF
             if self._SkipStatus:
-                self.COM.flush()
+                self._tx_flush()
                 return True
 
             response = self._rec_line()
@@ -1578,6 +1605,10 @@ class Robolink:
 
         with self._lock:
             if self.COM:
+                try:
+                    self._tx_flush()
+                except Exception:
+                    pass  # the connection is gone, nothing more to send
                 self.COM.close()
             self._rx_reset()
 
@@ -2150,7 +2181,7 @@ class Robolink:
             self._send_item(item)
             self._send_int(1 if copy_childs else 0)
             if self._SkipStatus:
-                self.COM.flush()
+                self._tx_flush()
                 return
 
             self._check_status()
@@ -2323,12 +2354,7 @@ class Robolink:
                             data.append(self._send_matrix_float_data(shape))
                             data.append(self._send_array_float_data(color))
 
-                        data_all = b''.join(data)
-                        data_size = len(data_all)
-                        w = 0
-                        b_sz = 4096 * 2
-                        while w < data_size:
-                            w += self.COM.send(data_all[w:min(w + b_sz, data_size)])
+                        self._tx(b''.join(data))
 
                     newitem = self._rec_item()
                     self._check_status()
@@ -2519,7 +2545,7 @@ class Robolink:
             self._check_connection()
             self._send_line('RemoveStn')
             if self._SkipStatus:
-                self.COM.flush()
+                self._tx_flush()
                 return
 
             self._check_status()
@@ -3378,7 +3404,7 @@ class Robolink:
                 self._send_line(command)
                 self._send_line(str(cmd))
                 self._send_line(value)
-                self.COM.flush()
+                self._tx_flush()
                 return None
 
             else:
@@ -4323,7 +4349,7 @@ class Robolink:
                 self._send_item(itm)
 
             if self._SkipStatus:
-                self.COM.flush()
+                self._tx_flush()
                 return self
 
             self._check_status()
@@ -4757,7 +4783,7 @@ class Item:
             self.link._send_item(self)
             self.item = 0
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return
 
             self.link._check_status()
@@ -4805,7 +4831,7 @@ class Item:
             self.link._send_item(self)
             self.link._send_item(parent)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -4827,7 +4853,7 @@ class Item:
             self.link._send_item(self)
             self.link._send_item(parent)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5018,7 +5044,7 @@ class Item:
             self.link._send_int(visible)
             self.link._send_int(visible_frame)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5057,7 +5083,7 @@ class Item:
             self.link._send_item(self)
             self.link._send_line(name)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5125,7 +5151,7 @@ class Item:
             self.link._send_item(self)
             self.link._send_pose(pose)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5204,7 +5230,7 @@ class Item:
             self.link._send_item(self)
             self.link._send_pose(pose)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5685,7 +5711,7 @@ class Item:
             self.link._send_line(command)
             self.link._send_item(self)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5702,7 +5728,7 @@ class Item:
             self.link._send_line(command)
             self.link._send_item(self)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -5919,7 +5945,7 @@ class Item:
             self.link._send_array(joints)
             self.link._send_item(self)
             if self.link._SkipStatus:
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return self
 
             self.link._check_status()
@@ -7863,7 +7889,7 @@ class Item:
                 self.link._send_item(self)
                 self.link._send_line(str(param))
                 self.link._send_line(value)
-                self.link.COM.flush()
+                self.link._tx_flush()
                 return None
 
             else:
