@@ -24,13 +24,17 @@ sys.path.insert(0, pkg)
 from robodk import robolink, robomath
 
 print("package: " + robolink.__file__)
-RDK = robolink.Robolink(args=['-NEWINSTANCE'] + (['-API_NODELAY'] if nodelay else []), close_std_out=True)
+# ROBODK_BIN: the RoboDK executable to start, if not the installed one (for example a build that is not installed)
+RDK = robolink.Robolink(args=['-NEWINSTANCE'] + (['-API_NODELAY'] if nodelay else []), robodk_path=os.environ.get('ROBODK_BIN') or None, close_std_out=True)
 if RDK.Connect() != 1:
     sys.exit("RoboDK could not be started")
 RDK.Render(False)  # measure the API, not the 3D view
-robot = RDK.AddFile(os.path.join(os.path.dirname(os.path.dirname(robolink.getPathRoboDK())), 'Library', 'ABB-IRB-120-3-0-6.robot'))
+# A station with a 6 axis robot, from this folder: the library of robots is not the same on every platform
+RDK.AddFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Robot_2TCP.rdk'))
+robot = RDK.Item('', robolink.ITEM_TYPE_ROBOT)
 if not robot.Valid():
-    sys.exit("robot file not found in the RoboDK library")
+    RDK.CloseRoboDK()
+    sys.exit("no robot in the test station")
 for i in range(30):
     RDK.AddFrame("Frame %02d" % i)
 RDK.setParam("LONGPARAM", "x" * 2000)
