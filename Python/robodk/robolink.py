@@ -957,6 +957,7 @@ class Robolink:
 
     DEBUG: bool = False  # Debug output through console
     COM = None  # tcpip com
+    _rxbuf = b''  # bytes received from RoboDK and not consumed yet (see _rx_fill)
     _lock = None
     ARGUMENTS: List[str] = []  # Command line arguments to RoboDK, such as /NOSPLASH /NOSHOW to not display RoboDK. It has no effect if RoboDK is already running.
     CLOSE_STD_OUT: bool = False  # Close standard output for roboDK (RoboDK console output will no longer be visible)
@@ -1073,34 +1074,41 @@ class Robolink:
         else:
             self.COM.send(bytes(string + '\n', 'utf-8'))  # Python 3.x only
 
+    def _rx_reset(self):
+        """Forget any buffered data. Call whenever the socket changes: a reply of a previous connection must never be
+        served as the start of a reply of the new one."""
+        self._rxbuf = b''
+
+    def _rx_fill(self, want: int = 4096):
+        """Receives more data into the buffer: one recv() of as many bytes as are ready (at least want is requested).
+        All reading goes through this buffer: _rec_line and _rec_exact slice from it, and every other _rec_* function
+        is built on those two. A string reply thus costs one system call instead of one per character.
+
+        recv() returns no bytes once the connection is closed (RoboDK was closed or it crashed): raise then, or a
+        loop that waits for the missing bytes never ends."""
+        data = self.COM.recv(max(want, 4096))
+        if not data:
+            raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
+        self._rxbuf += data
+
     def _rec_line(self) -> str:
         """Receives a string. It reads until if finds LF (\\n)"""
-        bytes_list = []  # this method is significantly faster than a byte string
-        chari = self.COM.recv(1)
-        while chari != b'\n':  # read until LF
-            if not chari:
-                # recv() returns no bytes once the connection is closed (RoboDK was closed or it crashed).
-                # Without this check the loop never ends and the script hangs at 100% CPU.
-                raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
-            bytes_list.append(chari)
-            chari = self.COM.recv(1)
-        return str(b''.join(bytes_list).decode('utf-8'))  # python 2 and python 3 compatible
+        while True:
+            i = self._rxbuf.find(b'\n')
+            if i >= 0:
+                line = self._rxbuf[:i]
+                self._rxbuf = self._rxbuf[i + 1:]
+                return str(line.decode('utf-8'))  # python 2 and python 3 compatible
+            self._rx_fill()
 
     def _rec_exact(self, nbytes: int) -> bytes:
         """Receives exactly nbytes bytes. recv() may return fewer bytes than requested (the rest is still in transit),
-        so read until the whole message arrived. recv() returns no bytes once the connection is closed (RoboDK was
-        closed or it crashed): raise then, or a loop that waits for the missing bytes never ends."""
-        if nbytes <= 0:
-            return b''
-        chunks = []  # joining a list is significantly faster than appending to a byte string
-        remaining = nbytes
-        while remaining > 0:
-            data = self.COM.recv(remaining)
-            if not data:
-                raise ConnectionError('The connection with RoboDK was lost while waiting for a reply')
-            chunks.append(data)
-            remaining -= len(data)
-        return b''.join(chunks)
+        so read until the whole message arrived."""
+        while len(self._rxbuf) < nbytes:
+            self._rx_fill(nbytes - len(self._rxbuf))  # a large matrix is fetched in one call, not in 4 KB pieces
+        data = self._rxbuf[:nbytes]
+        self._rxbuf = self._rxbuf[nbytes:]
+        return data
 
     def _send_item(self, item: Union[int, 'Item']):
         """Sends an item pointer"""
@@ -1571,6 +1579,7 @@ class Robolink:
         with self._lock:
             if self.COM:
                 self.COM.close()
+            self._rx_reset()
 
     def Finish(self):
         """Stops the communication with RoboDK. If setRunMode is set to RUNMODE_MAKE_ROBOTPROG for offline programming, any programs pending will be generated.
@@ -1585,6 +1594,7 @@ class Robolink:
             with self._lock:
                 import socket
                 #self.COM.close()
+                self._rx_reset()
                 if self._customCOM:
                     self.COM = self._customCOM()
                 else:
@@ -1735,6 +1745,7 @@ class Robolink:
                     # Prevent warning message by closing the previous socket
                     if self.COM:
                         self.COM.close()
+                    self._rx_reset()
 
                     if self._customCOM:
                         self.COM = self._customCOM()
@@ -1767,6 +1778,7 @@ class Robolink:
                         if self.APPLICATION_DIR == '':
                             if self.COM:
                                 self.COM = None
+                            self._rx_reset()
                             connected = 0
                             return connected
                         command = [self.APPLICATION_DIR]
@@ -1776,6 +1788,7 @@ class Robolink:
                         if not start_robodk(command):
                             if self.COM:
                                 self.COM = None
+                            self._rx_reset()
                             connected = 0
                             return connected
                         start_deadline = time.time() + self.TIMEOUT_START
