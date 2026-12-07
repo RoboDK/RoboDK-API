@@ -1092,31 +1092,34 @@ namespace RoboDk.API
         /// <inheritdoc />
         public List<double[]> SolveIK_Conf(Mat pose, int[] jointConfig, Mat tool = null, Mat reference = null)
         {
-            if (tool != null)
-            {
-                pose = pose * tool.inv();
-            }
-            if (reference != null)
-            {
-                pose = reference * pose;
-            }
-            Link.check_connection();
-            Link.send_line("G_IK_cmpl");
-            Link.send_pose(pose);
-            Link.send_item(this);
-            Mat jointsList = Link.rec_matrix();
-            Link.check_status();
             List<double[]> jointsListConf = new List<double[]>();
-            for (int i = 0; i < jointsList.Rows; i++)
+            Mat jointsList = SolveIK_All(pose, tool, reference);
+            if (jointsList.Rows == 0 || jointsList.Cols == 0)
             {
-                double[] joints = this.Joints();
-                for (int j = 0; j < joints.Length; j++)
+                return jointsListConf;
+            }
+
+            // The matrix has one solution in each column. For some 6-axis robots it has 2 more values in each solution: keep the robot joints only
+            int ndofs = Math.Min(Joints().Length, jointsList.Rows);
+            for (int i = 0; i < jointsList.Cols; i++)
+            {
+                double[] joints = new double[ndofs];
+                for (int j = 0; j < ndofs; j++)
                 {
-                    joints[j] = jointsList[i, j];
+                    joints[j] = jointsList[j, i];
                 }
 
-                var config = this.JointsConfig(joints);
-                if (config[0] == jointConfig[0] && config[1] == jointConfig[1] && config[2] == jointConfig[2])
+                double[] config = JointsConfig(joints);
+                bool match = true;
+                for (int k = 0; k < 3 && k < jointConfig.Length && k < config.Length; k++)
+                {
+                    if (jointConfig[k] >= 0 && (int)Math.Round(config[k]) != jointConfig[k])
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match)
                 {
                     jointsListConf.Add(joints);
                 }
