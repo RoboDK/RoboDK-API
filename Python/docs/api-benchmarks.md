@@ -7,9 +7,9 @@ This is also meant as a **baseline to measure RoboDK itself against**. The clien
 of most calls, so the next improvements have to come from the RoboDK side. Re-running the same
 benchmark against a newer RoboDK build and comparing the two result files shows what that side gained.
 
-The numbers below were taken against **RoboDK 6.2.3.27063**. The server-side changes to the API are
-expected in the **next build, probably 6.2.4**, which is what this baseline exists to be compared
-against. Keep the result file of a run so there is something to compare with.
+The client measurements below were taken against **RoboDK 6.2.3.27063**. The matching server-side
+changes landed in **RoboDK 6.2.4.27092**, and the gain from those is measured in its own table further
+down. Keep the result file of every run so there is always something to compare the next build with.
 
 ## How to reproduce
 
@@ -138,20 +138,69 @@ This is pure client time; over a WebSocket the round trip usually dominates. It 
 accumulating into a `bytearray` on that path rather than a list of one-byte pieces, which would
 restore parity without changing the contract.
 
-## Measuring a new RoboDK build
+## RoboDK 6.2.3 against 6.2.4
 
-This is the intended use from here on, and the reason the table above exists. Keep the library fixed
-and vary RoboDK. Replace the second path with whichever build carries the server-side changes; it is
-expected to be 6.2.4:
+The same client library against the two RoboDK builds, same robot file, rendering off, four
+alternating passes keeping the best time of each case. 6.2.4 carries the server-side changes: a line
+reader that scans a buffered window instead of taking one character at a time, a read cursor in both
+socket wrappers instead of removing from the front of the buffer, integers packed without a
+`QDataStream` per call, and the file load queued rather than timed.
+
+| Call | 6.2.3 (µs) | 6.2.4 (µs) | Change |
+|---|---:|---:|---|
+| **Long strings sent to RoboDK** | | | |
+| `setParam()` 200 KB | 8778.4 | 948.7 | **9.3x faster** |
+| `setParam()` 20 KB | 937.8 | 123.8 | **7.6x faster** |
+| `setParam()` 2 KB | 140.8 | 51.3 | **2.8x faster** |
+| `setParam()` 200 B | 53.9 | 43.8 | 1.2x faster |
+| **File transfer** | | | |
+| `FileSet()` 0.4 MB station | 6356.7 | 3599.8 | **1.8x faster** |
+| `FileGet()` 0.4 MB station | 50442.3 | 49641.1 | same |
+| **Kinematics** | | | |
+| `robot.SolveIK()` | 50.5 | 45.3 | 1.1x faster |
+| `robot.SolveIK_All()` | 50.9 | 45.9 | 1.1x faster |
+| `robot.SolveFK()` | 49.6 | 45.9 | same |
+| **Everything else** | | | |
+| `Version()`, `Name()`, `getParam()` at every size | 43 to 65 | 44 to 67 | same |
+| `Joints()`, `Pose()`, `Visible()`, `setJoints()`, `setPose()` | 44 to 114 | 43 to 116 | same |
+| `ItemList()`, `Item(name)`, `getOpenStations()` | 42 to 68 | 42 to 68 | same |
+| `GetPoints()`, `ProjectPoints()`, `AddPoints()`, `AddShape()` | 1308 to 3311 | 1308 to 3328 | same |
+| `AddFrame()+Delete()`, `AddTarget()+Delete()`, `setName()` | 44 to 1368 | 43 to 1373 | same |
+
+**The shape of this is the point.** Only the rows that send a long string to RoboDK moved, and they
+moved a lot, because that is the one path that was still reading a character at a time. The cost used
+to grow with the length of the string; now it does not, which is the same change the client went
+through, in the opposite direction. `FileSet` gained because it sends a path through the same reader
+before the file itself.
+
+Everything else is flat, and that is the expected result rather than a disappointment. Text replies
+were already down to one system call on the client, so there was nothing left for the server to give.
+Geometry calls are RoboDK building the geometry. Station tree operations are several round trips each,
+and the round trip itself did not change.
+
+## Measuring a future RoboDK build
+
+Keep the library fixed and vary RoboDK. A deploy folder usually ships only the example stations, so
+point `--library` at an installed RoboDK to make sure both builds load the identical robot:
 
 ```bash
 cd Python/tests
-python bench_api.py --label v623 --robodk "C:/RoboDK/bin/RoboDK.exe"
-python bench_api.py --label v624 --robodk "C:/RoboDK-6.2.4/bin/RoboDK.exe"
-python bench_compare.py bench_v623.json bench_v624.json --names 6.2.3 6.2.4
+python bench_api.py --label v624 --robodk "C:/RoboDK/bin/RoboDK.exe" --library "C:/RoboDK/Library"
+python bench_api.py --label v625 --robodk "C:/path/to/new/bin/RoboDK.exe" --library "C:/RoboDK/Library"
+python bench_compare.py bench_v624.json bench_v625.json --names 6.2.4 6.2.5
 ```
 
-Where to expect movement, given that the client is no longer the bottleneck: the per-round-trip floor,
-which is RoboDK parsing a command and replying; the station tree operations, which are several round
-trips each; and large geometry, which is RoboDK building it. The text reply rows should stay flat,
-because they are already down to one system call.
+Run them one after the other, never at once, and alternate the order across passes. `FileSet` closes
+and reopens the connection on the desktop path, so a long comparison does that many times and can
+occasionally hit the reply timeout; retry the pass rather than reading anything into it.
+
+What to measure, and a warning drawn from doing it once. Before the 6.2.4 run this section predicted
+movement in the per-round-trip floor, in the station tree operations and in large geometry. All three
+were flat. The gain was somewhere the benchmark could not see at all, because every text case sent a
+short command and read a long reply, which exercises RoboDK writing rather than reading. The
+`setParam` cases at 2 KB, 20 KB and 200 KB were added for that run and are where the whole improvement
+showed up.
+
+So when a build changes something on the server, check first that a case exists which travels in the
+right direction. A table full of "same" more often means the benchmark is pointed the wrong way than
+that nothing changed.

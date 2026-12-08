@@ -25,6 +25,7 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument('--package', default=None, help='folder that holds the robodk package to measure')
 parser.add_argument('--label', default='robodk', help='name for the result file')
 parser.add_argument('--robodk', default=None, help='RoboDK executable to start')
+parser.add_argument('--library', default=None, help='folder with the robot files (default: the Library of the RoboDK being measured, then the installed one)')
 parser.add_argument('--nodelay', action='store_true', help='start RoboDK with -API_NODELAY')
 parser.add_argument('--quick', action='store_true', help='fewer repetitions')
 parser.add_argument('--out', default=None, help='result file (default bench_<label>.json)')
@@ -38,9 +39,22 @@ SCALE = 0.1 if args.quick else 1.0
 
 
 def library_file(name):
-    """A file of the RoboDK library that comes with the RoboDK being measured."""
-    exe = args.robodk or robolink.getPathRoboDK()
-    return os.path.join(os.path.dirname(os.path.dirname(exe)), 'Library', name)
+    """The robot file the station is built from.
+
+    Every configuration that is going to be compared has to load the same file, so a build whose own
+    Library folder does not carry it (a deploy folder usually ships only the example stations) falls
+    back to the Library of the installed RoboDK."""
+    tried = []
+    for folder in (args.library,
+                   os.path.join(os.path.dirname(os.path.dirname(args.robodk or '')), 'Library') if args.robodk else None,
+                   os.path.join(os.path.dirname(os.path.dirname(robolink.getPathRoboDK() or '')), 'Library')):
+        if not folder:
+            continue
+        path = os.path.join(folder, name)
+        tried.append(path)
+        if os.path.isfile(path):
+            return path
+    sys.exit('robot file not found: %s\nlooked in:\n  %s' % (name, '\n  '.join(tried)))
 
 
 print('package: ' + robolink.__file__)
@@ -109,6 +123,12 @@ CASES = [
     ('Small values out', 'robot.setJoints()         6 doubles', 2000, lambda: robot.setJoints(joints)),
     ('Small values out', 'robot.setPose()           128 B', 2000, lambda: robot.setPose(pose)),
     ('Small values out', 'setParam()                200 B', 2000, lambda: RDK.setParam('PARAM200', 'y' * 200)),
+
+    # Long strings travelling towards RoboDK. These are what RoboDK's own line reader costs, as opposed
+    # to the getParam cases above, which measure the reply coming back.
+    ('Text out', 'setParam()                2 KB', 2000, lambda: RDK.setParam('PARAM2000', 'y' * 2000)),
+    ('Text out', 'setParam()                20 KB', 1000, lambda: RDK.setParam('PARAM20000', 'y' * 20000)),
+    ('Text out', 'setParam()                200 KB', 300, lambda: RDK.setParam('PARAMBIG', 'y' * 200000)),
 
     ('Kinematics', 'robot.SolveFK()           128 B in', 2000, lambda: robot.SolveFK(joints)),
     ('Kinematics', 'robot.SolveIK()           6 doubles', 2000, lambda: robot.SolveIK(pose)),
