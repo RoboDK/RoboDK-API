@@ -7,6 +7,10 @@ This is also meant as a **baseline to measure RoboDK itself against**. The clien
 of most calls, so the next improvements have to come from the RoboDK side. Re-running the same
 benchmark against a newer RoboDK build and comparing the two result files shows what that side gained.
 
+The numbers below were taken against **RoboDK 6.2.3.27063**. The server-side changes to the API are
+expected in the **next build, probably 6.2.4**, which is what this baseline exists to be compared
+against. Keep the result file of a run so there is something to compare with.
+
 ## How to reproduce
 
 ```bash
@@ -136,7 +140,9 @@ restore parity without changing the contract.
 
 ## Measuring a new RoboDK build
 
-This is the intended use from here on. Keep the library fixed and vary RoboDK:
+This is the intended use from here on, and the reason the table above exists. Keep the library fixed
+and vary RoboDK. Replace the second path with whichever build carries the server-side changes; it is
+expected to be 6.2.4:
 
 ```bash
 cd Python/tests
