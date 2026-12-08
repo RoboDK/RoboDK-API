@@ -138,6 +138,9 @@ Measured against a live browser tab, and explained by RoboDK's own `FileReadBin`
 
 ## Gains
 
+Measured per call against a live RoboDK, for every kind of API call, in [api-benchmarks.md](api-benchmarks.md).
+The headline numbers are below; that document has the full table and how to re-run it.
+
 Measured with `Python/tests/bench_api.py` against RoboDK 6.2.3 on Windows 11, Python 3.12, rendering off, as the
 minimum of three interleaved runs of each configuration. Microseconds per call.
 
