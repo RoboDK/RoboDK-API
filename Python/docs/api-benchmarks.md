@@ -1,15 +1,17 @@
 # RoboDK API speed, measured
 
-How fast each kind of API call is, measured against a live RoboDK, and what changed when the send and
-receive buffers were added in robodk 6.1.1 (see [socket-buffers.md](socket-buffers.md)).
+How fast each kind of API call is, measured against a live RoboDK, across the three combinations that
+matter: the client library before and after the send and receive buffers, and RoboDK before and after
+the matching server-side changes.
 
-This is also meant as a **baseline to measure RoboDK itself against**. The client is now a small part
-of most calls, so the next improvements have to come from the RoboDK side. Re-running the same
-benchmark against a newer RoboDK build and comparing the two result files shows what that side gained.
+| Column | Client library | RoboDK |
+|---|---|---|
+| **no buffer, <= 6.2.4** | before the buffers (robodk 6.1.0) | before the server-side changes (6.2.3.27063) |
+| **buffer, <= 6.2.4** | with the buffers (robodk 6.1.1) | before the server-side changes (6.2.3.27063) |
+| **buffer, > 6.2.4** | with the buffers (robodk 6.1.1) | with the server-side changes (6.2.4.27092) |
 
-The client measurements below were taken against **RoboDK 6.2.3.27063**. The matching server-side
-changes landed in **RoboDK 6.2.4.27092**, and the gain from those is measured in its own table further
-down. Keep the result file of every run so there is always something to compare the next build with.
+Read column 1 against column 2 for what the client gained, and column 2 against column 3 for what
+RoboDK gained. See [socket-buffers.md](socket-buffers.md) for what the client change actually was.
 
 ## How to reproduce
 
@@ -22,8 +24,9 @@ python bench_api.py --label after
 # another copy of the library, for example a git worktree of an older commit
 python bench_api.py --label before --package /path/to/older/Python
 
-# the same library against another RoboDK build
-python bench_api.py --label v624 --robodk "C:/RoboDK-6.2.4/bin/RoboDK.exe"
+# another RoboDK build. A deploy folder usually ships only the example stations,
+# so point --library at an installed RoboDK to load the identical robot
+python bench_api.py --label v625 --robodk "C:/path/to/bin/RoboDK.exe" --library "C:/RoboDK/Library"
 
 python bench_compare.py bench_before.json bench_after.json
 ```
@@ -33,155 +36,111 @@ straight after connecting, so what is timed is the API and the socket rather tha
 builds the same station every time: an ABB IRB 120, thirty frames, a 5000 point cloud, a flat surface
 to project onto and a 6000 triangle mesh. Each case is the best of three runs of N calls.
 
-Two rules for trustworthy numbers. **Never run two configurations at the same time**, because they
-compete for the processor. And **alternate the order** across rounds, which is what the numbers below
-did: four full passes, `after, before, before, after`, keeping the best time of each case.
+Three rules for numbers that mean anything. **Never run two configurations at the same time**, because
+they compete for the processor. **Alternate the order** across passes and keep the best time of each
+case, which is what the table below did: two passes over all three configurations, forwards then
+backwards. And **do not compare across sessions**: a call that takes 45 µs on a quiet machine can read
+110 µs on a busy one, so only numbers measured back to back are comparable.
 
 ## Results
 
-Windows 11, Python 3.12, RoboDK 6.2.3.27063, loopback connection, rendering off. Microseconds per
-call, lower is better. "before" is the library without the buffers, "after" is robodk 6.1.1.
+Windows 11, Python 3.12, loopback connection, rendering off. Microseconds per call, lower is better.
 
-| Call | before (µs) | after (µs) | Change |
-|---|---:|---:|---|
-| **Text replies** | | | |
-| `Version()` 12 B | 103.1 | 49.4 | 2.1x faster |
-| `robot.Name()` short | 67.8 | 45.7 | 1.5x faster |
-| `getParam()` 200 B | 305.3 | 47.7 | 6.4x faster |
-| `getParam()` 2 KB | 3991.0 | 52.7 | 76x faster |
-| `getParam()` 20 KB | 58490.7 | 103.2 | 567x faster |
-| `ItemList(list_names=True)` ~35 names | 518.7 | 86.8 | 6.0x faster |
+| Call | no buffer, <= 6.2.4 | buffer, <= 6.2.4 | buffer, > 6.2.4 |
+|---|---:|---:|---:|
+| **Text replies, RoboDK to client** | | | |
+| `Version()` 12 B | 93.7 | 45.0 | 46.3 |
+| `robot.Name()` short | 65.2 | 42.1 | 44.8 |
+| `getParam()` 200 B | 299.8 | 42.9 | 46.0 |
+| `getParam()` 2 KB | 2549.6 | 49.1 | 48.1 |
+| `getParam()` 20 KB | 24984 | 67.3 | 67.6 |
+| `ItemList(list_names=True)` ~35 names | 506.1 | 58.7 | 62.0 |
+| **Long strings, client to RoboDK** | | | |
+| `setParam()` 2 KB | 128.0 | 139.3 | 54.2 |
+| `setParam()` 20 KB | 957.2 | 956.8 | 131.4 |
+| `setParam()` 200 KB | 8487.1 | 8710.7 | 1049.8 |
 | **Item lists** | | | |
-| `ItemList()` ~35 items | 172.1 | 93.7 | 1.8x faster |
-| `getOpenStations()` | 73.6 | 65.3 | 1.1x faster |
-| `Item(name)` lookup | 69.2 | 66.4 | same |
+| `ItemList()` ~35 items | 163.9 | 68.0 | 69.0 |
+| `getOpenStations()` | 45.4 | 43.0 | 42.3 |
+| `Item(name)` lookup | 45.5 | 45.3 | 46.4 |
 | **Small values in** | | | |
-| `robot.Joints()` 6 doubles | 66.5 | 66.1 | same |
-| `robot.Pose()` 128 B | 57.3 | 65.8 | same, see below |
-| `robot.JointsConfig()` | 71.0 | 74.3 | same |
-| `robot.Visible()` 1 int | 45.0 | 63.7 | same, see below |
+| `robot.Joints()` 6 doubles | 45.5 | 47.2 | 47.7 |
+| `robot.Pose()` 128 B | 44.3 | 46.7 | 47.4 |
+| `robot.JointsConfig()` | 53.2 | 55.7 | 54.7 |
+| `robot.Visible()` 1 int | 40.2 | 41.6 | 42.9 |
 | **Small values out** | | | |
-| `robot.setJoints()` | 52.4 | 70.1 | same, see below |
-| `robot.setPose()` 128 B | 117.0 | 115.5 | same |
-| `setParam()` 200 B | 54.8 | 72.6 | same, see below |
+| `robot.setJoints()` | 50.2 | 46.8 | 46.5 |
+| `robot.setPose()` 128 B | 109.6 | 118.4 | 119.4 |
+| `setParam()` 200 B | 51.5 | 52.4 | 46.4 |
 | **Kinematics** | | | |
-| `robot.SolveFK()` | 112.2 | 69.6 | 1.6x faster |
-| `robot.SolveIK()` | 105.9 | 70.3 | 1.5x faster |
-| `robot.SolveIK_All()` | 90.1 | 73.7 | 1.2x faster |
+| `robot.SolveFK()` | 49.6 | 50.8 | 48.8 |
+| `robot.SolveIK()` | 47.7 | 49.5 | 49.5 |
+| `robot.SolveIK_All()` | 49.5 | 50.4 | 50.5 |
 | **Matrices** | | | |
-| `GetPoints()` 5000 points, 120 KB in | 5693.2 | 3469.8 | 1.6x faster |
-| `ProjectPoints()` 2000 points, 48 KB out | 3260.3 | 2281.1 | 1.4x faster |
-| `AddPoints()` 5000 points, 120 KB out | 5878.2 | 6321.8 | same |
-| `AddShape()` 216 KB out | 5276.0 | 5146.5 | same |
+| `GetPoints()` 5000 points, 120 KB in | 2844.7 | 1995.0 | 2028.5 |
+| `ProjectPoints()` 2000 points, 48 KB out | 1680.0 | 1335.7 | 1319.8 |
+| `AddPoints()` 5000 points, 120 KB out | 3467.2 | 3382.6 | 3703.8 |
+| `AddShape()` 216 KB out | 6247.2 | 3032.6 | 2999.7 |
 | **Station tree** | | | |
-| `AddFrame()` + `Delete()` | 1252.8 | 1253.9 | same |
-| `AddTarget()` + `Delete()` | 1421.7 | 1399.0 | same |
-| `setName()` | 48.1 | 62.1 | same, see below |
+| `AddFrame()` + `Delete()` | 1236.6 | 1232.0 | 1258.7 |
+| `AddTarget()` + `Delete()` | 1384.3 | 1388.1 | 1412.2 |
+| `setName()` | 44.2 | 45.2 | 40.2 |
+| **File transfer** | | | |
+| `FileGet()` 0.4 MB station | not available | 51635 | 50973 |
+| `FileSet()` 0.4 MB station | not available | 9492 | 9035 |
 
-New in 6.1.1, so there is nothing to compare against: `FileGet()` of a 0.4 MB station, 55.4 ms, and
-`FileSet()` of the same station, 4.2 ms. `FileGet` is dominated by RoboDK serialising the station, not
-by the transfer.
-
-### The rows marked "see below"
-
-Five of the smallest calls first came out 15 to 20 µs slower, which would have been a real concern
-since they are the most common calls in a script. They are not. Re-measured on their own with 4000
-calls per run and three alternating rounds, they are the same or faster:
-
-| Call | before (µs) | after (µs) | Change |
-|---|---:|---:|---|
-| `Version()` | 111.8 | 90.8 | 1.23x faster |
-| `robot.Joints()` | 88.3 | 87.9 | same |
-| `robot.Pose()` | 108.0 | 108.5 | same |
-| `robot.Visible()` | 94.8 | 82.1 | 1.15x faster |
-| `robot.setJoints()` | 112.2 | 87.9 | 1.28x faster |
-| `robot.setPose()` | 136.4 | 139.1 | same |
-| `setParam()` 200 B | 109.5 | 97.9 | 1.12x faster |
-| `robot.Name()` | 113.1 | 98.7 | 1.15x faster |
-
-The absolute numbers in this second table are higher than in the first because the machine was busier;
-only the comparison within a run means anything. The lesson for anyone re-running this: a single pass
-is not enough for a call that takes under about 100 µs.
+`FileSet` and `FileGet` were added to `Robolink` in robodk 6.1.1, so the first column has nothing to
+show. Both are noisy, because `FileSet` closes and reopens the connection on the desktop path; treat
+them as an order of magnitude rather than a precise figure.
 
 ## What the numbers say
 
-**Text replies no longer depend on their length.** Reading a reply used to cost one system call per
-character, so a 20 KB parameter took 58 ms. It now costs one system call whatever the size. This is
-the single largest change, and it is why anything that returns names or lists got faster.
+**The two changes fixed the same bug in opposite directions, and neither touched the other's rows.**
+Reading a line used to cost one system call or one virtual call per character, on the client for
+replies and in RoboDK for strings arriving. Column 1 to 2 fixes the replies: a 20 KB parameter falls
+from 25 ms to 67 µs. Column 2 to 3 fixes the other direction: a 200 KB `setParam` falls from 8.7 ms
+to 1.0 ms. Each is flat in the other's rows, which is what you want to see, because it means both
+diagnoses were right.
 
-**A round trip costs about 50 to 70 µs and the client is a small part of it.** Instrumenting the
-socket shows roughly 32 µs waiting for RoboDK, about 10 µs in the send system call, and 2 to 5 µs of
-Python. Making `Joints()` or `Pose()` meaningfully faster is no longer a client problem.
+**Reading no longer costs more for being longer.** A 20 KB reply and a 200 byte reply now take
+essentially the same time, 67 µs against 46 µs, where they used to differ by a factor of eighty.
+
+**A round trip costs about 45 µs and the client is a small part of it.** Instrumenting the socket
+shows roughly 32 µs waiting for RoboDK, about 10 µs in the send system call, and 2 to 5 µs of Python.
+Every row in "small values" and "kinematics" is that floor, which is why none of them moved in either
+direction. Making `Joints()` or `Pose()` faster is no longer a client problem, and it was not a line
+reading problem either.
 
 **Several commands in one call still cost several round trips.** `AddFrame()` plus `Delete()` is two
-commands, `AddTarget()` is four, and they land near 1.3 ms because each waits for RoboDK. The way to
-improve those is fewer round trips, not faster ones.
+commands, `AddTarget()` is four, and they sit near 1.3 ms in all three columns. The way to improve
+those is fewer round trips, not faster ones.
 
-**Large payloads are limited by RoboDK, not by the socket.** Sending a 216 KB mesh or 120 KB of points
-is unchanged, because the time goes into RoboDK building the geometry. Receiving large matrices did
-improve, since that is the client decoding them.
+**Large geometry is RoboDK building it.** `AddPoints` and the station tree rows are flat throughout.
+`AddShape` halved between columns 1 and 2, which is the client no longer chunking a 216 KB mesh
+through its own send loop, and `GetPoints` improved for the same reason on the receiving side.
 
 ## Custom communication objects are different
 
 Only a real socket is read ahead. A custom `com_object`, such as the WebSocket wrapper used with
 RoboDK for Web, is asked for exactly the bytes needed, which is the contract those wrappers were
-written for. Text replies on that path are therefore still read one byte at a time, and they are now
-slower than before the buffers, measured with an instant in-memory transport and no network:
+written for. Text replies on that path are still read one byte at a time, and the buffers made them
+slower. Measured with an instant in-memory transport and no network at all, which is why the third
+column cannot differ: RoboDK is not involved in this measurement.
 
-| Reply | before (µs) | after (µs) |
-|---|---:|---:|
-| `Name()` 11 B | 2.3 | 5.1 |
-| `Name()` 2 KB | 216 | 868 |
-| `Name()` 20 KB | 4893 | 14382 |
+| Reply | no buffer, <= 6.2.4 | buffer, <= 6.2.4 | buffer, > 6.2.4 |
+|---|---:|---:|---:|
+| `Name()` 11 B | 2.3 | 5.1 | 5.1, RoboDK not involved |
+| `Name()` 2 KB | 216 | 868 | 868, RoboDK not involved |
+| `Name()` 20 KB | 4893 | 14382 | 14382, RoboDK not involved |
 
-This is pure client time; over a WebSocket the round trip usually dominates. It is worth fixing by
+This is pure client time, and over a WebSocket the round trip usually dominates. It is worth fixing by
 accumulating into a `bytearray` on that path rather than a list of one-byte pieces, which would
 restore parity without changing the contract.
 
-## RoboDK 6.2.3 against 6.2.4
-
-The same client library against the two RoboDK builds, same robot file, rendering off, four
-alternating passes keeping the best time of each case. 6.2.4 carries the server-side changes: a line
-reader that scans a buffered window instead of taking one character at a time, a read cursor in both
-socket wrappers instead of removing from the front of the buffer, integers packed without a
-`QDataStream` per call, and the file load queued rather than timed.
-
-| Call | 6.2.3 (µs) | 6.2.4 (µs) | Change |
-|---|---:|---:|---|
-| **Long strings sent to RoboDK** | | | |
-| `setParam()` 200 KB | 8778.4 | 948.7 | **9.3x faster** |
-| `setParam()` 20 KB | 937.8 | 123.8 | **7.6x faster** |
-| `setParam()` 2 KB | 140.8 | 51.3 | **2.8x faster** |
-| `setParam()` 200 B | 53.9 | 43.8 | 1.2x faster |
-| **File transfer** | | | |
-| `FileSet()` 0.4 MB station | 6356.7 | 3599.8 | **1.8x faster** |
-| `FileGet()` 0.4 MB station | 50442.3 | 49641.1 | same |
-| **Kinematics** | | | |
-| `robot.SolveIK()` | 50.5 | 45.3 | 1.1x faster |
-| `robot.SolveIK_All()` | 50.9 | 45.9 | 1.1x faster |
-| `robot.SolveFK()` | 49.6 | 45.9 | same |
-| **Everything else** | | | |
-| `Version()`, `Name()`, `getParam()` at every size | 43 to 65 | 44 to 67 | same |
-| `Joints()`, `Pose()`, `Visible()`, `setJoints()`, `setPose()` | 44 to 114 | 43 to 116 | same |
-| `ItemList()`, `Item(name)`, `getOpenStations()` | 42 to 68 | 42 to 68 | same |
-| `GetPoints()`, `ProjectPoints()`, `AddPoints()`, `AddShape()` | 1308 to 3311 | 1308 to 3328 | same |
-| `AddFrame()+Delete()`, `AddTarget()+Delete()`, `setName()` | 44 to 1368 | 43 to 1373 | same |
-
-**The shape of this is the point.** Only the rows that send a long string to RoboDK moved, and they
-moved a lot, because that is the one path that was still reading a character at a time. The cost used
-to grow with the length of the string; now it does not, which is the same change the client went
-through, in the opposite direction. `FileSet` gained because it sends a path through the same reader
-before the file itself.
-
-Everything else is flat, and that is the expected result rather than a disappointment. Text replies
-were already down to one system call on the client, so there was nothing left for the server to give.
-Geometry calls are RoboDK building the geometry. Station tree operations are several round trips each,
-and the round trip itself did not change.
-
 ## Measuring a future RoboDK build
 
-Keep the library fixed and vary RoboDK. A deploy folder usually ships only the example stations, so
-point `--library` at an installed RoboDK to make sure both builds load the identical robot:
+Keep the library fixed and vary RoboDK, with `--library` pointing at an installed copy so both builds
+load the identical robot:
 
 ```bash
 cd Python/tests
@@ -190,16 +149,11 @@ python bench_api.py --label v625 --robodk "C:/path/to/new/bin/RoboDK.exe" --libr
 python bench_compare.py bench_v624.json bench_v625.json --names 6.2.4 6.2.5
 ```
 
-Run them one after the other, never at once, and alternate the order across passes. `FileSet` closes
-and reopens the connection on the desktop path, so a long comparison does that many times and can
-occasionally hit the reply timeout; retry the pass rather than reading anything into it.
-
-What to measure, and a warning drawn from doing it once. Before the 6.2.4 run this section predicted
-movement in the per-round-trip floor, in the station tree operations and in large geometry. All three
-were flat. The gain was somewhere the benchmark could not see at all, because every text case sent a
-short command and read a long reply, which exercises RoboDK writing rather than reading. The
-`setParam` cases at 2 KB, 20 KB and 200 KB were added for that run and are where the whole improvement
-showed up.
+A warning drawn from doing this once. Before the 6.2.4 run, this section predicted movement in the
+per-round-trip floor, in the station tree operations and in large geometry. All three were flat, and
+the real gain was somewhere the benchmark could not see at all, because every text case sent a short
+command and read a long reply, which exercises RoboDK writing rather than reading. The `setParam`
+cases were added for that run and are where the whole improvement appeared.
 
 So when a build changes something on the server, check first that a case exists which travels in the
 right direction. A table full of "same" more often means the benchmark is pointed the wrong way than
