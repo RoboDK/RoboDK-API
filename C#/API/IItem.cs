@@ -672,14 +672,14 @@ namespace RoboDk.API
         Mat SolveIK_All(Mat pose, Mat tool = null, Mat reference = null);
 
         /// <summary>
-        ///     Computes the inverse kinematics for the specified robot, pose and configuration. The function returns all available joint
-        ///     solutions as a list of doubles.
+        ///     Computes the inverse kinematics for the specified robot and pose. The function returns the joint solutions
+        ///     that have the given robot configuration (see SolveIK_All() and JointsConfig()).
         /// </summary>
         /// <param name="pose">4x4 matrix -> pose of the robot tool with respect to the robot frame</param>
-        /// <param name="joint_config">array of int -> robot configuration wanted</param>
+        /// <param name="joint_config">3-array -> robot configuration wanted as [REAR, LOWERARM, FLIP]: 0 (front, elbow up, non-flip), 1 (rear, elbow down, flip) or -1 to accept any value for that flag</param>
         /// <param name="tool">4x4 matrix -> Optionally provide a tool, otherwise, the robot flange is used. Tip: use robot.PoseTool() to retrieve the active robot tool.</param>
         /// <param name="reference">4x4 matrix -> Optionally provide a reference, otherwise, the robot base is used. Tip: use robot.PoseFrame() to retrieve the active robot reference frame.</param>
-        /// <returns>double x n x m -> joint list (List of joints)</returns>
+        /// <returns>list of joints -> one array of joints for each solution (empty list if there is no solution with this configuration)</returns>
         List<double[]> SolveIK_Conf(Mat pose, int[] joint_config, Mat tool = null, Mat reference = null);
 
         /// <summary>

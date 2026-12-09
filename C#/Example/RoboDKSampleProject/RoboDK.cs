@@ -6502,6 +6502,51 @@ public class RoboDK
         }
 
         /// <summary>
+        /// Computes the inverse kinematics for the specified robot and pose. The function returns the joint solutions that have the given robot configuration (see SolveIK_All() and JointsConfig()).
+        /// </summary>
+        /// <param name="pose">4x4 matrix -> pose of the robot tool with respect to the robot frame</param>
+        /// <param name="joint_config">3-array -> robot configuration wanted as [REAR, LOWERARM, FLIP]: 0 (front, elbow up, non-flip), 1 (rear, elbow down, flip) or -1 to accept any value for that flag</param>
+        /// <param name="tool">4x4 matrix -> Optionally provide a tool, otherwise, the robot flange is used. Tip: use robot.PoseTool() to retrieve the active robot tool.</param>
+        /// <param name="reference">4x4 matrix -> Optionally provide a reference, otherwise, the robot base is used. Tip: use robot.PoseFrame() to retrieve the active robot reference frame.</param>
+        /// <returns>list of joints -> one array of joints for each solution (empty list if there is no solution with this configuration)</returns>
+        public List<double[]> SolveIK_Conf(Mat pose, int[] joint_config, Mat tool = null, Mat reference = null)
+        {
+            List<double[]> joints_list_conf = new List<double[]>();
+            Mat joints_list = SolveIK_All(pose, tool, reference);
+            if (joints_list.rows == 0 || joints_list.cols == 0)
+            {
+                return joints_list_conf;
+            }
+
+            // The matrix has one solution in each column. For some 6-axis robots it has 2 more values in each solution: keep the robot joints only
+            int ndofs = Math.Min(Joints().Length, joints_list.rows);
+            for (int i = 0; i < joints_list.cols; i++)
+            {
+                double[] joints = new double[ndofs];
+                for (int j = 0; j < ndofs; j++)
+                {
+                    joints[j] = joints_list[j, i];
+                }
+
+                double[] config = JointsConfig(joints);
+                bool match = true;
+                for (int k = 0; k < 3 && k < joint_config.Length && k < config.Length; k++)
+                {
+                    if (joint_config[k] >= 0 && (int)Math.Round(config[k]) != joint_config[k])
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match)
+                {
+                    joints_list_conf.Add(joints);
+                }
+            }
+            return joints_list_conf;
+        }
+
+        /// <summary>
         /// Connect to a real robot using the robot driver.
         /// </summary>
         /// <param name="robot_ip">IP of the robot to connect. Leave empty to use the one defined in RoboDK</param>
