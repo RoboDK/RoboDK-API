@@ -1,9 +1,12 @@
-# This example shows how to use the Animation Add-in's API commands to control the animations of a model
+# This example shows how to use the Animation Add-in's API commands to control the animations of a model,
+# to save a model as a GLB file and to load a model from a file
 # General format of the Animation Add-in's commands: RDK.PluginCommand("Animation Plugin", "CommandName", "Model|Animation|Value")
 #
 # Model is the name of the animated model in the station tree.
 # Animation is the name of an animation (as returned by the List command) or its index in that list, starting at 0.
 # Model names, animation names and command names are case-insensitive.
+#
+# Two commands work with files: Save takes "Model|File" and Load takes "File|Model" (the model name is optional).
 #
 # Every command returns a string: "OK..." or "LIST: ..." on success, and "ERROR: ..." when the command failed
 # (for example "ERROR: Model not found" or "ERROR: Animation index/name not found").
@@ -12,6 +15,8 @@
 # Animation Add-in Documentation: https://robodk.com/doc/en/Addin-Animation.html
 
 from robodk.robolink import *  # API to communicate with RoboDK for simulation and offline/online programming
+import os
+import tempfile
 import time
 
 # Any interaction with RoboDK must be done through RDK:
@@ -115,6 +120,30 @@ result = RDK.PluginCommand(ANIMATION_ADDIN, "SetDuration", MODEL + "|" + WALKING
 print("SetDuration:", result)  # "OK: Duration '5000'"
 result = RDK.PluginCommand(ANIMATION_ADDIN, "SetTicksPerSecond", MODEL + "|" + WALKING + "|" + original_ticks_per_second)
 print("SetTicksPerSecond:", result)  # "OK: Ticks Per Second '2000'"
+
+# Save the model as a binary glTF file (.glb), with its meshes, textures, bones and animations
+# Use a full path for the file. The extension .glb is added if the file has no extension
+# The file holds the model as it was imported: the Model Transformation set in RoboDK is not included
+GLB_FILE = os.path.join(tempfile.gettempdir(), "Human.glb")
+result = RDK.PluginCommand(ANIMATION_ADDIN, "Save", MODEL + "|" + GLB_FILE)
+print("Save:", result)  # "OK: <full path of the file>", or an error such as "ERROR: No such file or directory"
+
+# Load an animated model from a file (GLB, glTF, FBX or Collada, for example), with all its components
+# The name of the new item is optional: without it, the model takes the name stored in the file
+# The model is added with the size and orientation it has in the file (a glTF file is in meters):
+# right click the model and select Model Transformation to change them
+if result.startswith("OK"):
+    result = RDK.PluginCommand(ANIMATION_ADDIN, "Load", GLB_FILE + "|Human Copy")
+    print("Load:", result)  # "OK: Human Copy" (the name of the new item), "ERROR: File not found" or "ERROR: Unable to load the model"
+
+if result.startswith("OK"):
+    # The answer holds the name RoboDK gave to the new item: use it like the name of any other model
+    copy = result[len("OK: "):]
+    result = RDK.PluginCommand(ANIMATION_ADDIN, "List", copy)
+    print("List:", result)  # The same animations as the model that was saved
+
+    # Remove the copy from the station
+    RDK.Item(copy).Delete()
 
 # Tip: to trigger an animation from a robot program, save a script that only contains the Play command
 # and add it to the program with Add Instruction - Program Call Instruction
