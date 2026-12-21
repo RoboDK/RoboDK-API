@@ -6504,8 +6504,8 @@ public class RoboDK
         /// <summary>
         /// Computes the inverse kinematics for the specified robot and pose. The function returns the joint solutions that have the given robot configuration (see SolveIK_All() and JointsConfig()).
         /// </summary>
-        /// <param name="pose">4x4 matrix -> pose of the robot tool with respect to the robot frame</param>
-        /// <param name="joint_config">3-array -> robot configuration wanted as [REAR, LOWERARM, FLIP]: 0 (front, elbow up, non-flip), 1 (rear, elbow down, flip) or -1 to accept any value for that flag</param>
+        /// <param name="pose">4x4 matrix -> pose of the robot flange with respect to the robot base frame. If a tool and/or a reference are provided: pose of that tool with respect to that reference</param>
+        /// <param name="joint_config">3-array -> robot configuration wanted as [REAR, LOWERARM, FLIP]: 0 (front, elbow up, non-flip), 1 (rear, elbow down, flip) or -1 to accept any value for that flag. Use null to accept any configuration (all the solutions are returned).</param>
         /// <param name="tool">4x4 matrix -> Optionally provide a tool, otherwise, the robot flange is used. Tip: use robot.PoseTool() to retrieve the active robot tool.</param>
         /// <param name="reference">4x4 matrix -> Optionally provide a reference, otherwise, the robot base is used. Tip: use robot.PoseFrame() to retrieve the active robot reference frame.</param>
         /// <returns>list of joints -> one array of joints for each solution (empty list if there is no solution with this configuration)</returns>
@@ -6528,14 +6528,17 @@ public class RoboDK
                     joints[j] = joints_list[j, i];
                 }
 
-                double[] config = JointsConfig(joints);
                 bool match = true;
-                for (int k = 0; k < 3 && k < joint_config.Length && k < config.Length; k++)
+                if (joint_config != null)
                 {
-                    if (joint_config[k] >= 0 && (int)Math.Round(config[k]) != joint_config[k])
+                    double[] config = JointsConfig(joints);
+                    for (int k = 0; k < 3 && k < joint_config.Length && k < config.Length; k++)
                     {
-                        match = false;
-                        break;
+                        if (joint_config[k] >= 0 && (int)Math.Round(config[k]) != joint_config[k])
+                        {
+                            match = false;
+                            break;
+                        }
                     }
                 }
                 if (match)

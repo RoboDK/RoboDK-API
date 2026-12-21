@@ -1101,6 +1101,7 @@ namespace RoboDk.API
 
             // The matrix has one solution in each column. For some 6-axis robots it has 2 more values in each solution: keep the robot joints only
             int ndofs = Math.Min(Joints().Length, jointsList.Rows);
+            List<double[]> jointsAll = new List<double[]>(jointsList.Cols);
             for (int i = 0; i < jointsList.Cols; i++)
             {
                 double[] joints = new double[ndofs];
@@ -1108,8 +1109,35 @@ namespace RoboDk.API
                 {
                     joints[j] = jointsList[j, i];
                 }
+                jointsAll.Add(joints);
+            }
 
-                double[] config = JointsConfig(joints);
+            // No configuration given, or -1 for the 3 flags: any solution is good
+            bool anyConfig = true;
+            for (int k = 0; jointConfig != null && k < 3 && k < jointConfig.Length; k++)
+            {
+                anyConfig = anyConfig && jointConfig[k] < 0;
+            }
+            if (anyConfig)
+            {
+                return jointsAll;
+            }
+
+            // Ask for the configuration of all the solutions in one call if RoboDK supports it (same build as RoboDK.JointsConfig requires)
+            List<double[]> configAll = null;
+            if (Link.RoboDKBuild == 0 || Link.RoboDKBuild >= 7399)
+            {
+                List<IItem> robotList = new List<IItem>(jointsAll.Count);
+                for (int i = 0; i < jointsAll.Count; i++)
+                {
+                    robotList.Add(this);
+                }
+                configAll = Link.JointsConfig(robotList, jointsAll);
+            }
+
+            for (int i = 0; i < jointsAll.Count; i++)
+            {
+                double[] config = configAll != null ? configAll[i] : JointsConfig(jointsAll[i]);
                 bool match = true;
                 for (int k = 0; k < 3 && k < jointConfig.Length && k < config.Length; k++)
                 {
@@ -1121,7 +1149,7 @@ namespace RoboDk.API
                 }
                 if (match)
                 {
-                    jointsListConf.Add(joints);
+                    jointsListConf.Add(jointsAll[i]);
                 }
             }
             return jointsListConf;

@@ -147,6 +147,72 @@ namespace RoboDkApiTest
             whenAction.Should().Throw<ObjectDisposedException>();
         }
 
+        /// <summary>
+        /// SolveIK_Conf must return the solutions of SolveIK_All that have the wanted configuration.
+        /// -1 (or no configuration at all) means any value. Each solution returned must reach the pose.
+        /// </summary>
+        [TestMethod]
+        public void Test_SolveIK_Conf()
+        {
+            var robot = _roboDk.AddFile(Path.Combine(Directory.GetCurrentDirectory(), "robot.robot"));
+            robot.Valid().Should().BeTrue();
+
+            // A pose that the robot can reach, away from singularities
+            var jointsRef = robot.JointsHome();
+            jointsRef.Length.Should().BeGreaterOrEqualTo(6);
+            jointsRef[0] += 20;
+            jointsRef[1] += 15;
+            jointsRef[2] -= 25;
+            jointsRef[3] += 30;
+            jointsRef[4] = 50;
+            jointsRef[5] += 40;
+            var pose = robot.SolveFK(jointsRef);
+
+            var solutionsAll = robot.SolveIK_All(pose);
+            solutionsAll.Cols.Should().BeGreaterThan(1);
+
+            // Any configuration: all the solutions, and each one reaches the pose
+            var solutionsAny = robot.SolveIK_Conf(pose, new[] { -1, -1, -1 });
+            solutionsAny.Should().HaveCount(solutionsAll.Cols);
+            foreach (var joints in solutionsAny)
+            {
+                joints.Should().HaveCount(jointsRef.Length);
+                var poseSolution = robot.SolveFK(joints);
+                for (var i = 0; i < 3; i++)
+                {
+                    for (var j = 0; j < 4; j++)
+                    {
+                        poseSolution[i, j].Should().BeApproximately(pose[i, j], 1e-3);
+                    }
+                }
+            }
+            robot.SolveIK_Conf(pose, null).Should().HaveCount(solutionsAll.Cols);
+
+            // One flag given: a part of the solutions, all of them with that flag
+            var countByLowerArm = 0;
+            for (var lowerArm = 0; lowerArm <= 1; lowerArm++)
+            {
+                var solutions = robot.SolveIK_Conf(pose, new[] { -1, lowerArm, -1 });
+                solutions.Should().NotBeEmpty();
+                foreach (var joints in solutions)
+                {
+                    ((int)Math.Round(robot.JointsConfig(joints)[1])).Should().Be(lowerArm);
+                }
+                countByLowerArm += solutions.Count;
+            }
+            countByLowerArm.Should().Be(solutionsAll.Cols);
+
+            // The configuration of the reference joints must find these joints
+            var configRef = robot.JointsConfig(jointsRef).Take(3).Select(c => (int)Math.Round(c)).ToArray();
+            var solutionsRef = robot.SolveIK_Conf(pose, configRef);
+            solutionsRef.Should().Contain(joints => joints.Zip(jointsRef, (a, b) => Math.Abs(a - b)).Max() < 1e-3);
+
+            // A pose that is out of reach: no solutions and no exception
+            var poseFar = Mat.transl(100000, 0, 0) * pose;
+            robot.SolveIK_Conf(poseFar, new[] { -1, 0, -1 }).Should().BeEmpty();
+            robot.SolveIK_Conf(poseFar, null).Should().BeEmpty();
+        }
+
         #endregion
     }
 
