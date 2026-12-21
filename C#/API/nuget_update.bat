@@ -17,6 +17,41 @@ cd /d "%~dp0"
 set NUGET=%~dp0nuget.exe
 if not exist "%NUGET%" set NUGET=nuget
 
+:: Release from an up to date master only: 6.1.1 was built on a side branch
+:: that did not have the latest SolveIK_Conf fix, although master had it.
+:: To pack anyway (a local test package), run: nuget_update.bat force
+if /i "%~1"=="force" goto :build
+echo.
+echo === Checking that this is a clean, up to date master ===
+git fetch origin master
+if %ERRORLEVEL% NEQ 0 (
+echo *** Could not fetch origin/master - package NOT created. ***
+pause
+exit /b 1
+)
+set HEAD_SHA=
+set MASTER_SHA=
+for /f %%i in ('git rev-parse HEAD') do set HEAD_SHA=%%i
+for /f %%i in ('git rev-parse origin/master') do set MASTER_SHA=%%i
+git log -1 --oneline
+if not "%HEAD_SHA%"=="%MASTER_SHA%" (
+echo.
+echo *** HEAD is not origin/master - package NOT created. ***
+echo     Merge your branch and pull master first, so the package has everything that is on master.
+pause
+exit /b 1
+)
+set DIRTY=
+for /f "delims=" %%i in ('git status --porcelain --untracked-files^=no -- .') do set DIRTY=1
+if defined DIRTY (
+echo.
+echo *** There are uncommitted changes in this folder - package NOT created. ***
+git status --short --untracked-files=no -- .
+pause
+exit /b 1
+)
+
+:build
 echo.
 echo === Cleaning bin\Release (so no stale binary can be packed) ===
 if exist "bin\Release" rmdir /s /q "bin\Release"
