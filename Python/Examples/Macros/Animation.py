@@ -9,6 +9,7 @@
 #
 # Two commands work with files: Save takes "Model|File" and Load takes "File|Model" (the model name is optional).
 # SetMotion takes "Model|Auto|On" (or Off) and "Model|Motion type|Animation|Speed" (the speed is optional).
+# Play and Stop turn the automatic mode off, so the animation you chose stays; SetMotion "Model|Auto|On" turns it back on.
 #
 # Every command returns a string: "OK..." or "LIST: ..." on success, and "ERROR: ..." when the command failed
 # (for example "ERROR: Model not found" or "ERROR: Animation index/name not found").
@@ -154,7 +155,7 @@ for motion in MOTIONS:
     result = RDK.PluginCommand(ANIMATION_ADDIN, "SetMotion", MODEL + "|" + motion)
     print("SetMotion:", result)  # "OK: Stand 'Idle'", "OK: Walk 'Walking..' at 1535 mm/s", ... or "ERROR: Unknown role"
 
-# Turn the automatic mode on. A new model has it on; with "Off" the model keeps the animation set with Play
+# Turn the automatic mode on. A new model has it on, and the Play and Stop commands above turned it off
 result = RDK.PluginCommand(ANIMATION_ADDIN, "SetMotion", MODEL + "|Auto|On")
 print("SetMotion:", result)  # "OK: Auto On"
 
