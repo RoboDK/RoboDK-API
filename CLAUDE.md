@@ -113,10 +113,12 @@ Python/
 
 **Movement types:** `MoveJ` (joint), `MoveL` (linear), `MoveC` (circular arc) — same method names across all languages.
 
+**Adding or extending an API call (Python):** in `robolink.py` or in a subclass of `Robolink`, build the command with the `_send_*` helpers and read the reply with the `_rec_*` helpers and `_check_status`, under `self._lock`. Raw bytes go through `_tx(data)` and `_rec_exact(n)`, or `_rec_into(write, n)` to stream a large reply straight into a file; a command with no reply ends with `_tx_flush()`. Never call `self.COM.send`, `self.COM.recv` or `self.COM.flush` directly: it bypasses the send and receive buffers and breaks custom `com_object` transports (WebSockets). `FileSet`/`FileGet` are the worked example; the rule and the `com_object` contract are in `Python/docs/socket-buffers.md`.
+
 **TypeScript async:** All I/O methods return `Promise`; every call must be `await`-ed.
 
 **C++ namespace:** `using namespace RoboDK_API;` or define `RDK_SKIP_NAMESPACE` to avoid it.
 
 ## Testing Notes
 
-Python tests require RoboDK to be running with a specific station loaded. Each `.cmd` script in `Python/tests/` sets the path and loads the right station. The `test_import_modules.py` and `test_quaternion.py` tests are standalone (no RoboDK needed). Tests use the `parameterized` package to run the same cases across different robot configurations.
+Python tests require RoboDK to be running with a specific station loaded. Each `.cmd` script in `Python/tests/` sets the path and loads the right station. The `test_import_modules.py`, `test_quaternion.py` and `test_socket_buffers.py` tests are standalone (no RoboDK needed; the last one uses the fake RoboDK and the fake transports of `fake_robodk.py`). `test_api_traffic.py` starts its own RoboDK instances and loads `Robot_2TCP.rdk` from the tests folder; set the `ROBODK_BIN` environment variable to the executable to test a RoboDK that is not installed (on macOS: `.../RoboDK.app/Contents/MacOS/RoboDK`). Tests use the `parameterized` package to run the same cases across different robot configurations.

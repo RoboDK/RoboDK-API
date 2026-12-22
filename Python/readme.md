@@ -35,6 +35,8 @@ The `robodk` package includes the following modules:
 
 
 You can find more information about RoboDK API in our documentation.
+
+The send and receive buffers behind the socket protocol, and the speedups they bring, are described in [docs/socket-buffers.md](docs/socket-buffers.md).
  * [Introduction to the RoboDK API](https://robodk.com/doc/en/RoboDK-API.html#PythonAPI)
  * [Introduction to RoboDK for robot simulation and offline programming](https://robodk.com/offline-programming)
  * [The `robodk` package for Python](https://robodk.com/doc/en/PythonAPI/index.html)
