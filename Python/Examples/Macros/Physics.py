@@ -17,6 +17,7 @@
 
 from robodk.robolink import *  # API to communicate with RoboDK for simulation and offline/online programming
 from robodk.robomath import *  # Robot toolbox (poses and math)
+import json
 import time
 
 # Any interaction with RoboDK must be done through RDK:
@@ -105,11 +106,25 @@ while physics_status()["pending"] > 0:
 
 print("Status:", physics("status"))
 
+# The station has a library of materials: list them and read the properties of one, as a JSON object
+print("Materials:", physics("materials").split("|"))
+print("Wood:", json.loads(physics("materialGet", "Wood")))
+
+# Make a new material, or change one that exists: give its name and the properties to set.
+# Density in kg/m3, friction from 0 to 2, restitution (bounciness) from 0 to 1.
+# The properties that are not given keep their value, or take the default value for a new material
+rubber = {"name": "Physics Rubber", "density": 1100, "staticFriction": 1.1, "dynamicFriction": 0.9, "restitution": 0.7, "color": "#303030"}
+physics("materialSet", json.dumps(rubber))
+
 # Assign a material to the boxes: it sets their mass (from the density), friction and restitution.
 # The value is "pattern=Material". The material must exist in the material library of the station.
 # It returns the number of objects that matched
-count = physics("material", "^Physics Box \\d+$=Wood")
-print("Boxes made of wood:", count)
+count = physics("material", "^Physics Box \\d+$=Physics Rubber")
+print("Boxes made of rubber:", count)
+
+# The ground and the objects with no material assigned have a material of their own
+print("Ground material:", physics("materialGround"))
+print("Default material:", physics("materialDefault"))
 
 # Enable physics (it is enabled by default when the Add-in loads) and let the boxes fall on the table
 physics("enable")
@@ -130,4 +145,7 @@ physics("releaseItems", "^Physics Box \\d+$")
 
 # Remove everything else from the simulation and disable physics
 physics("clear")
+
+# Remove the material made by this example: the boxes go back to the default material
+physics("materialRemove", "Physics Rubber")
 physics("disable")
