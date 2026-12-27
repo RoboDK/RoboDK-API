@@ -3,7 +3,7 @@
 #
 # Command names are case-insensitive. Every command returns a string:
 # "OK" or the requested value on success, and "ERROR: ..." otherwise, so always check the result.
-# The settings (gravity, groundPosition, groundDirection, groundSize, ground, maxHulls, resolution)
+# The settings (gravity, ground, groundVisible, groundPosition, groundDirection, groundSize, maxHulls, resolution)
 # return the current value, and set it first when a value is given.
 #
 # An object takes part in the simulation as one of three kinds of body:
@@ -89,6 +89,10 @@ physics("ground", "1")
 physics("groundPosition", "0,0,0")
 physics("groundDirection", "0,0,1")
 physics("groundSize", "4000")
+
+# groundVisible only changes what is drawn: a hidden ground still holds the objects, and "ground" is what takes it
+# out of the simulation. Use 0 in a station that has a floor of its own at the same height
+physics("groundVisible", "1")
 
 # Optional: choose the collision shape of a Free Object before it is added to the simulation.
 # It is stored in the object: decomposition (several convex parts, the default), convexhull, box, cylinder or sphere.
