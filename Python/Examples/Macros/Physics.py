@@ -110,6 +110,14 @@ while physics_status()["pending"] > 0:
 
 print("Status:", physics("status"))
 
+# The first time an object is added to the simulation, the Add-in chooses its material: from a word in its name
+# ("Physics Box 1" is a box, so it is Cardboard) or, when the name says nothing, from its colour (the grey table is
+# Metal). The material is saved with the object. materialDetect looks again, in place of the material the objects
+# have: use it after you rename or recolour them. The value is a regular expression matched against the object names.
+# It returns the number of objects a material was found for; the others use the default material
+count = physics("materialDetect", "^Physics Box \\d+$")
+print("Boxes with a material found from their name or colour:", count)
+
 # The station has a library of materials: list them and read the properties of one, as a JSON object
 print("Materials:", physics("materials").split("|"))
 print("Wood:", json.loads(physics("materialGet", "Wood")))
@@ -126,9 +134,11 @@ physics("materialSet", json.dumps(rubber))
 count = physics("material", "^Physics Box \\d+$=Physics Rubber")
 print("Boxes made of rubber:", count)
 
-# The ground and the objects with no material assigned have a material of their own
+# The ground has a material of its own, and so have the objects, the robots and the tools with no material assigned
 print("Ground material:", physics("materialGround"))
-print("Default material:", physics("materialDefault"))
+print("Default material of objects:", physics("materialDefault"))
+print("Default material of robots and mechanisms:", physics("materialRobot"))
+print("Default material of tools:", physics("materialTool"))
 
 # Enable physics (it is enabled by default when the Add-in loads) and let the boxes fall on the table
 physics("enable")
