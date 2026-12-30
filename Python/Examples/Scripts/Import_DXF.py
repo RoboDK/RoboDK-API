@@ -13,7 +13,7 @@ from ezdxf.math import Matrix44
 DEFAULT_RESOLUTION = 1.0  # mm, for arcs, circles, ellipses, polylines and splines
 DEFAULT_LINE_TOLERANCE = 1.0  # mm, for MLINE and HELIX entities
 
-DEFAULT_UNITS = 6  # Units of drawings that do not specify them, see DXF_UNITS_MM (4: millimeters, 6: meters)
+DEFAULT_UNITS = 4  # Units of drawings that do not specify them, see DXF_UNITS_MM (4: millimeters, 6: meters)
 
 # Drawing units ($INSUNITS header variable): name and size in millimeters.
 # ezdxf.units.conversion_factor does not support all of them (such as US survey feet).
@@ -350,7 +350,7 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     Load a DXF file, extract geometry, and import it into RoboDK.
 
     The geometry is converted to millimeters using the drawing units ($INSUNITS). Drawings
-    without units are assumed to be in meters (DEFAULT_UNITS).
+    without units are assumed to be in millimeters (DEFAULT_UNITS).
 
     Hidden geometry is not imported and each layer keeps its color.
     This supports recursive block resolution, unit scaling, and optional merging of
