@@ -9,33 +9,8 @@ robolink.import_install('ezdxf')  # >= 1.4.1
 import ezdxf
 from ezdxf import recover, path
 from ezdxf.math import Matrix44
-import math
 
 DEFAULT_RESOLUTION = 0.001
-
-
-def insert_transform(ins):
-    """
-    Compute the transformation matrix for a DXF INSERT entity.
-
-    This includes scaling and rotation. Translation is excluded so that
-    parent matrices can handle positioning recursively.
-
-    :param ins: The INSERT entity from the DXF.
-    :type ins: ezdxf.entities.Insert
-    :return: Transformation matrix (excluding translation).
-    :rtype: ezdxf.math.Matrix44
-    """
-    location = ins.dxf.insert
-    rotation = ins.dxf.rotation
-    xscale = getattr(ins.dxf, 'xscale', 1.0)
-    yscale = getattr(ins.dxf, 'yscale', 1.0)
-    zscale = getattr(ins.dxf, 'zscale', 1.0)
-    return Matrix44.chain(
-        Matrix44.scale(xscale, yscale, zscale),
-        Matrix44.z_rotate(math.radians(rotation)),
-        #Matrix44.translate(location.x, location.y, location.z),
-    )
 
 
 def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, resolution=DEFAULT_RESOLUTION):
@@ -43,7 +18,7 @@ def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, re
     Recursively traverse a DXF layout or block and extract geometry.
 
     This function handles nested INSERTs, applying cumulative transforms. Supported
-    entity types include LINE, ARC, CIRCLE, LWPOLYLINE, SPLINE and POINT.
+    entity types include LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE, POLYLINE, SPLINE and POINT.
 
     :param layout_or_block: DXF layout or block to traverse.
     :type layout_or_block: ezdxf.layouts.Layout or ezdxf.blocks.BlockRecord
@@ -51,6 +26,8 @@ def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, re
     :type parent_matrix: ezdxf.math.Matrix44
     :param factor_mm: Unit scaling factor to convert to millimeters.
     :type factor_mm: float
+    :param resolution: Maximum distance between a curve and its segments, in millimeters.
+    :type resolution: float
     :return: List of tuples with (layer name, list of 3D points).
     :rtype: list[tuple[str, list[list[float]]]]
     """
@@ -58,24 +35,25 @@ def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, re
 
     for entity in layout_or_block:
         dxftype = entity.dxftype()
-        print(dxftype)
 
         if dxftype == 'INSERT':
             print(f"INSERT {entity.dxf.name} at {entity.dxf.insert}, rotation {entity.dxf.rotation}")
 
             block_name = entity.dxf.name
             if block_name not in entity.doc.blocks:
-                return []
+                print(f"Skipped INSERT: block {block_name} not found")
+                continue
 
-            m = parent_matrix @ insert_transform(entity)
+            # Apply the block transformation first (includes the insertion and base points), then the parent
+            m = entity.matrix44() @ parent_matrix
             block = entity.doc.blocks[block_name]
             entities += traverse_entity(block, parent_matrix=m, factor_mm=factor_mm, resolution=resolution)
 
-        elif dxftype in ['LINE', 'ARC', 'CIRCLE', 'LWPOLYLINE', 'SPLINE']:
+        elif dxftype in ['LINE', 'ARC', 'CIRCLE', 'ELLIPSE', 'LWPOLYLINE', 'POLYLINE', 'SPLINE']:
             try:
                 spath = path.make_path(entity)
                 spath = spath.transform(parent_matrix)
-                curve = [list(v.xyz) for v in spath.flattening(distance=resolution, segments=4)]
+                curve = [list(v.xyz) for v in spath.flattening(distance=resolution / factor_mm, segments=4)]
 
                 if len(curve) > 0:
                     if factor_mm != 1.0:
@@ -89,7 +67,7 @@ def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, re
 
         elif dxftype in ['POINT']:
             try:
-                location = entity.dxf.location
+                location = parent_matrix.transform(entity.dxf.location)
                 curve = [[location.x, location.y, location.z]]
 
                 if len(curve) > 0:
@@ -101,6 +79,9 @@ def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, re
 
             except Exception as e:
                 print(f"Skipped entity {entity.dxftype()}: {e}")
+
+        else:
+            print(f"Skipped unsupported entity {dxftype}")
 
     return entities
 
@@ -191,19 +172,35 @@ def _xy_no_dup_last(points):
     return [(p[0], p[1]) for p in pts]
 
 
-def _bbox(points):
+def _crossings_x(xy, y):
+    # Return the sorted X coordinates where a closed polygon crosses a horizontal line
+    xs = []
+    for (x1, y1), (x2, y2) in zip(xy, xy[1:] + xy[:1]):
+        if (y1 > y) != (y2 > y):
+            xs.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+    return sorted(xs)
+
+
+def _interior_point(points):
+    # Return a point (x,y) strictly inside a closed polygon, or None if it is degenerate
     xy = _xy_no_dup_last(points)
-    if not xy:
-        return 0.0, 0.0, 0.0, 0.0
-    xs = [p[0] for p in xy]
-    ys = [p[1] for p in xy]
-    return min(xs), min(ys), max(xs), max(ys)
+    ys = sorted(set(p[1] for p in xy))
+    if len(ys) < 2:
+        return None
+
+    # Cross the polygon between vertices, where the vertical gap is the largest
+    y0, y1 = max(zip(ys, ys[1:]), key=lambda gap: gap[1] - gap[0])
+    y = 0.5 * (y0 + y1)
+    xs = _crossings_x(xy, y)
+    if len(xs) < 2:
+        return None
+    x0, x1 = max(zip(xs[::2], xs[1::2]), key=lambda span: span[1] - span[0])
+    return 0.5 * (x0 + x1), y
 
 
-def _bbox_contains(inner_points, outer_points, tol=0.001):
-    ix0, iy0, ix1, iy1 = _bbox(inner_points)
-    ox0, oy0, ox1, oy1 = _bbox(outer_points)
-    return (ix0 >= ox0 - tol and iy0 >= oy0 - tol and ix1 <= ox1 + tol and iy1 <= oy1 + tol)
+def _point_in_polygon(point, points):
+    x, y = point
+    return sum(1 for xc in _crossings_x(_xy_no_dup_last(points), y) if xc > x) % 2 == 1
 
 
 def _orient_nested_curves(curves, tol=0.001):
@@ -225,15 +222,17 @@ def _orient_nested_curves(curves, tol=0.001):
     if not closed:
         return curves
 
-    # Build containment depth for each closed polygon using bounding boxes
+    # Build containment depth for each closed polygon. A polygon can only be inside a larger one,
+    # so duplicated contours are not nested in each other.
+    areas = [abs(_signed_area2d(c)) for c in closed]
     depths = []
-    for i, pi in enumerate(closed):
+    for poly, area in zip(closed, areas):
         depth = 0
-        for j, pj in enumerate(closed):
-            if i == j:
-                continue
-            if _bbox_contains(pi, pj, tol):
-                depth += 1
+        point = _interior_point(poly)
+        if point is not None:
+            for other, other_area in zip(closed, areas):
+                if area < other_area * (1 - 1e-6) and _point_in_polygon(point, other):
+                    depth += 1
         depths.append(depth)
 
     # Reorient based on depth parity
@@ -248,7 +247,7 @@ def _orient_nested_curves(curves, tol=0.001):
     return reoriented_closed + open_curves
 
 
-def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_RESOLUTION, orient_closed_curves=False, create_machining_project=False):
+def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_RESOLUTION, orient_closed_curves=False, create_machining_project=False, merge_layers=None):
     """
     Load a DXF file, extract geometry, and import it into RoboDK.
 
@@ -259,41 +258,46 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     :type file_path: str or None
     :param merge_continuous_segments: Whether to merge connected curves. If None, user is prompted.
     :type merge_continuous_segments: bool or None
-    :param resolution: Segment resolution. If None, user is prompted.
-    :type resolution: bool or None
+    :param resolution: Segment resolution in millimeters. If None, user is prompted.
+    :type resolution: float or None
     :param orient_closed_curves: Make outermost closed curves clockwise and alternate by nesting depth. If None, user is prompted.
     :type orient_closed_curves: bool or None
     :param create_machining_project: Create a Curve Follow Project after importation. If None, user is prompted.
     :type create_machining_project: bool or None
-    :return: The main RoboDK object created from the DXF, or None on failure.
-    :rtype: robolink.Item or None
+    :param merge_layers: Merge all layers into a single object. If None, user is prompted.
+    :type merge_layers: bool or None
+    :return: The RoboDK object created from the DXF, a list of objects if there are multiple layers and they are not merged, or None on failure.
+    :rtype: robolink.Item or list[robolink.Item] or None
     """
     if not file_path and len(sys.argv) >= 2:
         file_path = sys.argv[1]
-        
-    if len(sys.argv) >= 3:
-        if "-SkipInput" in sys.argv[2:]:
-            if resolution is None:
-                resolution = DEFAULT_RESOLUTION
-                orient_closed_curves = False
-                create_machining_project = False
-                
-            
-    if not file_path or not Path(file_path).is_file():
+
+    # Use default values instead of prompting the user
+    skip_input = "-SkipInput" in sys.argv[2:]
+    if skip_input:
+        if resolution is None:
+            resolution = DEFAULT_RESOLUTION
+        merge_continuous_segments = bool(merge_continuous_segments)
+        orient_closed_curves = bool(orient_closed_curves)
+        create_machining_project = bool(create_machining_project)
+        merge_layers = bool(merge_layers)
+
+    if not skip_input and (not file_path or not Path(file_path).is_file()):
         file_path = robodialogs.getOpenFileName(defaultextension='.dxf', filetypes=[('DXF files', '.DXF .dxf')])
+
+    RDK = robolink.Robolink()
 
     if not file_path or not Path(file_path).is_file():
         print("Invalid file:")
         print(file_path)
         RDK.ShowMessage("Could not open the provided DXF file.\n"
-                        "Please check the file path and try again.")
+                        "Please check the file path and try again.", not skip_input)
         return None
 
-    RDK = robolink.Robolink()
     RDK.ShowMessage("Loading DXF file: " + file_path, False)
 
     if resolution is None:
-        resolution = robodialogs.InputDialog("Specify the segment resolution", DEFAULT_RESOLUTION + 1e-10)
+        resolution = robodialogs.InputDialog("Specify the segment resolution (mm)", DEFAULT_RESOLUTION + 1e-10)
         if resolution is None:
             RDK.ShowMessage("Operation cancelled")
             return None
@@ -350,22 +354,27 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     RDK.Render(True)
 
     if len(objects) > 1:
-        if robodialogs.ShowMessageYesNo("Multiple layers or shapes were imported.\n"
-                                        "Do you want to merge them into a single object in RoboDK?"):
+        if merge_layers is None:
+            merge_layers = robodialogs.ShowMessageYesNo("Multiple layers or shapes were imported.\n"
+                                                        "Do you want to merge them into a single object in RoboDK?")
+
+        if merge_layers:
             RDK.Render(False)
             dxf = RDK.MergeItems(objects)
             dxf.setName(base_name)
+            objects = [dxf]
             RDK.Render(True)
 
     RDK.ShowMessage("Done loading: " + file_path, False)
 
     if create_machining_project:
         RDK.Render(False)
-        cfp = RDK.AddMachiningProject(dxf.Name())
-        cfp.setMachiningParameters(part=dxf, params="ReorderAuto=0")
+        for obj in objects:
+            cfp = RDK.AddMachiningProject(obj.Name())
+            cfp.setMachiningParameters(part=obj, params="ReorderAuto=0")
         RDK.Render(True)
 
-    return dxf
+    return objects[0] if len(objects) == 1 else objects
 
 
 if __name__ == "__main__":
