@@ -905,25 +905,27 @@ if robodialogs.ENABLE_TK:
         func = []
         value_type = type(value)
 
+        # Variables must belong to the same Tk instance as the widget: the default is the first Tk instance created
+        # (such as a previous file dialog), then the widget shows -9999999 and ignores the user input
         if value_type is float:
-            tkvar = tkinter.DoubleVar(value=value)
+            tkvar = tkinter.DoubleVar(master=frame, value=value)
             func = [tkvar.get]
             import decimal
             decimals = min(6, max(3, abs(decimal.Decimal(str(value)).as_tuple().exponent)))
             widget = tkinter.Spinbox(frame, from_=-9999999, to=9999999, textvariable=tkvar, format="%." + str(decimals) + "f")
 
         elif value_type is int:
-            tkvar = tkinter.IntVar(value=value)
+            tkvar = tkinter.IntVar(master=frame, value=value)
             func = [tkvar.get]
             widget = tkinter.Spinbox(frame, from_=-9999999, to=9999999, textvariable=tkvar)
 
         elif value_type is str:
-            tkvar = tkinter.StringVar(value=value)
+            tkvar = tkinter.StringVar(master=frame, value=value)
             func = [tkvar.get]
             widget = tkinter.Entry(frame, textvariable=tkvar)
 
         elif value_type is bool:
-            tkvar = tkinter.BooleanVar(value=value)
+            tkvar = tkinter.BooleanVar(master=frame, value=value)
             func = [tkvar.get]
             widget = tkinter.Checkbutton(frame, text="Activate", variable=tkvar)
 
@@ -945,7 +947,7 @@ if robodialogs.ENABLE_TK:
             if isinstance(index, str):
                 index = value[1].index(value[0])
             options = value[1]
-            tkvar = tkinter.StringVar(value=options[max(0, min(len(options) - 1, index))])
+            tkvar = tkinter.StringVar(master=frame, value=options[max(0, min(len(options) - 1, index))])
             widget = tkinter.OptionMenu(frame, tkvar, *options)
             func = [tkvar.get]
 
