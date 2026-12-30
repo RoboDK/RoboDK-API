@@ -915,6 +915,7 @@ class Robolink:
 
         # Example command line arguments:
         # -NEWINSTANCE: Forces using a new instance
+        # -SKIPCOM_ALL: Do not report the start and the end of the session to RoboDK's server (automated runs)
         # -NOUI: Run RoboDK behind the scenes (without OpenGL context)
         # -SKIPINI: Skip using RoboDK's INI settings (global settings), this provides a faster startup
         # -EXIT_LAST_COM: Exit RoboDK when the last API client connected closes
@@ -1524,10 +1525,10 @@ class Robolink:
             robodk_ai_mode = os.environ.get("ROBODK_AI")
             if robodk_ai_mode:
                 if robodk_ai_mode.lower() == "snapshot":
-                    ai_args = ["-HIDDEN", "-NOSPLASH", "-NEWINSTANCE", "-SKIPINI", "-Settings=LicenseLoad", "-EXIT_LAST_COM", "-API_NODELAY"]
+                    ai_args = ["-HIDDEN", "-NOSPLASH", "-NEWINSTANCE", "-SKIPCOM_ALL", "-SKIPINI", "-Settings=LicenseLoad", "-EXIT_LAST_COM", "-API_NODELAY"]
                 else:
                     # "noui" or any other value: run headless
-                    ai_args = ["-NOUI", "-NEWINSTANCE", "-SKIPINI", "-Settings=LicenseLoad", "-EXIT_LAST_COM", "-API_NODELAY"]
+                    ai_args = ["-NOUI", "-NEWINSTANCE", "-SKIPCOM_ALL", "-SKIPINI", "-Settings=LicenseLoad", "-EXIT_LAST_COM", "-API_NODELAY"]
                 for ai_arg in ai_args:
                     if ai_arg not in self.ARGUMENTS:
                         self.ARGUMENTS.append(ai_arg)
