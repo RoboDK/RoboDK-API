@@ -10,7 +10,7 @@ import ezdxf
 from ezdxf import colors, recover, path
 from ezdxf.math import Matrix44
 
-DEFAULT_RESOLUTION = 0.001  # mm
+DEFAULT_RESOLUTION = 1.0  # mm, for arcs, circles, ellipses, polylines and splines
 DEFAULT_LINE_TOLERANCE = 1.0  # mm, for MLINE and HELIX entities
 
 # Drawing units ($INSUNITS header variable): name and size in millimeters.
@@ -354,7 +354,7 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     :type file_path: str or None
     :param merge_continuous_segments: Whether to merge connected curves. If None, user is prompted.
     :type merge_continuous_segments: bool or None
-    :param resolution: Segment resolution in millimeters. If None, user is prompted.
+    :param resolution: Maximum distance in millimeters between curves and the lines used to approximate them. If None, the default is used.
     :type resolution: float or None
     :param orient_closed_curves: Make outermost closed curves clockwise and alternate by nesting depth. If None, user is prompted.
     :type orient_closed_curves: bool or None
@@ -370,11 +370,12 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     if not file_path and len(sys.argv) >= 2:
         file_path = sys.argv[1]
 
+    if resolution is None:
+        resolution = DEFAULT_RESOLUTION
+
     # Use default values instead of prompting the user
     skip_input = "-SkipInput" in sys.argv[2:]
     if skip_input:
-        if resolution is None:
-            resolution = DEFAULT_RESOLUTION
         merge_continuous_segments = bool(merge_continuous_segments)
         orient_closed_curves = bool(orient_closed_curves)
         create_machining_project = bool(create_machining_project)
@@ -393,12 +394,6 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
         return None
 
     RDK.ShowMessage("Loading DXF file: " + file_path, False)
-
-    if resolution is None:
-        resolution = robodialogs.InputDialog("Specify the segment resolution (mm)", DEFAULT_RESOLUTION + 1e-10)
-        if resolution is None:
-            RDK.ShowMessage("Operation cancelled")
-            return None
 
     try:
         doc, auditor = recover.readfile(file_path)
@@ -498,4 +493,4 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
 
 
 if __name__ == "__main__":
-    LoadDXF(merge_continuous_segments=True, resolution=None, orient_closed_curves=None, create_machining_project=None)
+    LoadDXF(merge_continuous_segments=True, orient_closed_curves=None, create_machining_project=None)
