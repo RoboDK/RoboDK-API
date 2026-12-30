@@ -12,6 +12,50 @@ from ezdxf.math import Matrix44
 
 DEFAULT_RESOLUTION = 0.001
 
+# Drawing units ($INSUNITS header variable): name and size in millimeters.
+# ezdxf.units.conversion_factor does not support all of them (such as US survey feet).
+DXF_UNITS_MM = {
+    1: ("inches", 25.4),
+    2: ("feet", 304.8),
+    3: ("miles", 1609344.0),
+    4: ("millimeters", 1.0),
+    5: ("centimeters", 10.0),
+    6: ("meters", 1000.0),
+    7: ("kilometers", 1e6),
+    8: ("microinches", 25.4e-6),
+    9: ("mils", 0.0254),
+    10: ("yards", 914.4),
+    11: ("angstroms", 1e-7),
+    12: ("nanometers", 1e-6),
+    13: ("microns", 1e-3),
+    14: ("decimeters", 100.0),
+    15: ("decameters", 1e4),
+    16: ("hectometers", 1e5),
+    17: ("gigameters", 1e12),
+    18: ("astronomical units", 1.495978707e14),
+    19: ("light years", 9.4607304725808e18),
+    20: ("parsecs", 3.0856775814913673e19),
+    21: ("US survey feet", 1200000.0 / 3937.0),
+    22: ("US survey inches", 100000.0 / 3937.0),
+    23: ("US survey yards", 3600000.0 / 3937.0),
+    24: ("US survey miles", 5280.0 * 1200000.0 / 3937.0),
+}
+
+
+def get_units_mm(doc):
+    """
+    Get the drawing units from the $INSUNITS header variable.
+
+    Millimeters are used if the variable is missing, unitless (0) or not valid.
+
+    :param doc: The DXF document.
+    :type doc: ezdxf.document.Drawing
+    :return: Name of the units and scaling factor to convert to millimeters.
+    :rtype: tuple[str, float]
+    """
+    insunits = doc.header.get('$INSUNITS', 0)
+    return DXF_UNITS_MM.get(insunits, ("millimeters (default, units not specified)", 1.0))
+
 
 def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, resolution=DEFAULT_RESOLUTION):
     """
@@ -251,6 +295,9 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     """
     Load a DXF file, extract geometry, and import it into RoboDK.
 
+    The geometry is converted to millimeters using the drawing units ($INSUNITS). Drawings
+    without units are assumed to be in millimeters.
+
     This supports recursive block resolution, unit scaling, and optional merging of
     connected segments. Geometry is grouped by DXF layer and imported accordingly.
 
@@ -303,7 +350,10 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
             return None
 
     doc, auditor = ezdxf.recover.readfile(file_path)
-    factor_mm = ezdxf.units.conversion_factor(doc.units, 4) if doc.units > 0 else 1.0
+
+    # RoboDK requires millimeters
+    units_name, factor_mm = get_units_mm(doc)
+    print(f"Drawing units: {units_name}, scale to mm: {factor_mm:g}")
 
     entities = traverse_entity(doc.modelspace(), factor_mm=factor_mm, resolution=resolution)
     layer_objects = OrderedDict()
@@ -365,7 +415,7 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
             objects = [dxf]
             RDK.Render(True)
 
-    RDK.ShowMessage("Done loading: " + file_path, False)
+    RDK.ShowMessage(f"Done loading: {file_path} - Units: {units_name}", False)
 
     if create_machining_project:
         RDK.Render(False)
