@@ -13,6 +13,8 @@ from ezdxf.math import Matrix44
 DEFAULT_RESOLUTION = 1.0  # mm, for arcs, circles, ellipses, polylines and splines
 DEFAULT_LINE_TOLERANCE = 1.0  # mm, for MLINE and HELIX entities
 
+DEFAULT_UNITS = 6  # Units of drawings that do not specify them, see DXF_UNITS_MM (4: millimeters, 6: meters)
+
 # Drawing units ($INSUNITS header variable): name and size in millimeters.
 # ezdxf.units.conversion_factor does not support all of them (such as US survey feet).
 DXF_UNITS_MM = {
@@ -47,7 +49,7 @@ def get_units_mm(doc):
     """
     Get the drawing units from the $INSUNITS header variable.
 
-    Millimeters are used if the variable is missing, unitless (0) or not valid.
+    DEFAULT_UNITS is used if the variable is missing, unitless (0) or not valid.
 
     :param doc: The DXF document.
     :type doc: ezdxf.document.Drawing
@@ -55,7 +57,11 @@ def get_units_mm(doc):
     :rtype: tuple[str, float]
     """
     insunits = doc.header.get('$INSUNITS', 0)
-    return DXF_UNITS_MM.get(insunits, ("millimeters (default, units not specified)", 1.0))
+    if insunits in DXF_UNITS_MM:
+        return DXF_UNITS_MM[insunits]
+
+    name, factor_mm = DXF_UNITS_MM[DEFAULT_UNITS]
+    return f"{name} (default, units not specified)", factor_mm
 
 
 def _get_layer(doc, name):
@@ -344,7 +350,7 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     Load a DXF file, extract geometry, and import it into RoboDK.
 
     The geometry is converted to millimeters using the drawing units ($INSUNITS). Drawings
-    without units are assumed to be in millimeters.
+    without units are assumed to be in meters (DEFAULT_UNITS).
 
     Hidden geometry is not imported and each layer keeps its color.
     This supports recursive block resolution, unit scaling, and optional merging of
@@ -383,6 +389,8 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
 
     if not skip_input and (not file_path or not Path(file_path).is_file()):
         file_path = robodialogs.getOpenFileName(defaultextension='.dxf', filetypes=[('DXF files', '.DXF .dxf')])
+        if not file_path:
+            return None  # cancelled by the user
 
     RDK = robolink.Robolink()
 
