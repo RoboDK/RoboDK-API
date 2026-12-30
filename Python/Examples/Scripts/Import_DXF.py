@@ -1,16 +1,17 @@
 from robodk import robolink, robomath, robodialogs
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 import sys
 from pathlib import Path
 
 robolink.import_install('ezdxf')  # >= 1.4.1
 
 import ezdxf
-from ezdxf import recover, path
+from ezdxf import colors, recover, path
 from ezdxf.math import Matrix44
 
-DEFAULT_RESOLUTION = 0.001
+DEFAULT_RESOLUTION = 0.001  # mm
+DEFAULT_LINE_TOLERANCE = 1.0  # mm, for MLINE and HELIX entities
 
 # Drawing units ($INSUNITS header variable): name and size in millimeters.
 # ezdxf.units.conversion_factor does not support all of them (such as US survey feet).
@@ -57,12 +58,41 @@ def get_units_mm(doc):
     return DXF_UNITS_MM.get(insunits, ("millimeters (default, units not specified)", 1.0))
 
 
-def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, resolution=DEFAULT_RESOLUTION):
-    """
-    Recursively traverse a DXF layout or block and extract geometry.
+def _get_layer(doc, name):
+    # Return the layer properties, or None if the layer is used but not defined
+    return doc.layers.get(name) if name in doc.layers else None
 
-    This function handles nested INSERTs, applying cumulative transforms. Supported
-    entity types include LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE, POLYLINE, SPLINE and POINT.
+
+def get_layer_color(doc, name):
+    """
+    Get the color of a DXF layer.
+
+    :param doc: The DXF document.
+    :type doc: ezdxf.document.Drawing
+    :param name: Layer name.
+    :type name: str
+    :return: Color as [r, g, b, a] in the range 0-1, or None to keep the default color of RoboDK
+        (undefined layers and color 7, which means black or white depending on the background).
+    :rtype: list[float] or None
+    """
+    layer = _get_layer(doc, name)
+    if layer is None:
+        return None
+    rgb = layer.rgb
+    if rgb is None:
+        if layer.color == 7 or not 1 <= layer.color <= 255:
+            return None
+        rgb = colors.aci2rgb(layer.color)
+    return [c / 255.0 for c in rgb] + [1.0]
+
+
+def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, resolution=DEFAULT_RESOLUTION, line_tolerance=DEFAULT_LINE_TOLERANCE, parent_layer=None, skipped=None):
+    """
+    Recursively traverse a DXF layout or block and extract the visible geometry.
+
+    This function handles nested INSERTs (including arrays), applying cumulative transforms. Supported
+    entity types include LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE, POLYLINE, SPLINE, MLINE, HELIX and POINT.
+    Invisible entities, layers that are off or frozen and the Defpoints layer are skipped.
 
     :param layout_or_block: DXF layout or block to traverse.
     :type layout_or_block: ezdxf.layouts.Layout or ezdxf.blocks.BlockRecord
@@ -72,60 +102,78 @@ def traverse_entity(layout_or_block, parent_matrix=Matrix44(), factor_mm=1.0, re
     :type factor_mm: float
     :param resolution: Maximum distance between a curve and its segments, in millimeters.
     :type resolution: float
+    :param line_tolerance: Same as resolution, for MLINE and HELIX entities.
+    :type line_tolerance: float
+    :param parent_layer: Layer of the parent INSERT, used by the entities of a block that are on layer 0.
+    :type parent_layer: str or None
+    :param skipped: Optional counter, updated with the number of entities skipped by reason.
+    :type skipped: collections.Counter or None
     :return: List of tuples with (layer name, list of 3D points).
     :rtype: list[tuple[str, list[list[float]]]]
     """
     entities = []
+    if skipped is None:
+        skipped = Counter()
 
     for entity in layout_or_block:
         dxftype = entity.dxftype()
 
-        if dxftype == 'INSERT':
-            print(f"INSERT {entity.dxf.name} at {entity.dxf.insert}, rotation {entity.dxf.rotation}")
+        # Entities on layer 0 inside a block take the layer of the INSERT
+        layer = str(entity.dxf.layer)
+        if layer == '0' and parent_layer is not None:
+            layer = parent_layer
 
-            block_name = entity.dxf.name
-            if block_name not in entity.doc.blocks:
-                print(f"Skipped INSERT: block {block_name} not found")
+        # An INSERT on a layer that is off only hides its entities on layer 0, a frozen layer hides the whole block
+        layer_props = _get_layer(entity.doc, layer)
+        is_hidden = layer_props is not None and (layer_props.is_frozen() or (layer_props.is_off() and dxftype != 'INSERT'))
+        if entity.dxf.get('invisible', 0) or is_hidden:
+            skipped['hidden'] += 1
+            continue
+
+        if dxftype != 'INSERT' and layer.lower() == 'defpoints':
+            skipped['Defpoints layer'] += 1
+            continue
+
+        try:
+            if dxftype == 'INSERT':
+                block_name = entity.dxf.name
+                print(f"INSERT {block_name} at {entity.dxf.insert}, rotation {entity.dxf.rotation}")
+                block = entity.doc.blocks.get(block_name)
+                if block is None:
+                    print(f"Skipped INSERT: block {block_name} not found")
+                    skipped['missing block'] += 1
+                    continue
+
+                # A single INSERT can be an array of rows and columns
+                inserts = list(entity.multi_insert()) if entity.mcount > 1 else [entity]
+                for insert in inserts:
+                    # Apply the block transformation first (includes the insertion and base points), then the parent
+                    m = insert.matrix44() @ parent_matrix
+                    entities += traverse_entity(block, m, factor_mm, resolution, line_tolerance, layer, skipped)
                 continue
 
-            # Apply the block transformation first (includes the insertion and base points), then the parent
-            m = entity.matrix44() @ parent_matrix
-            block = entity.doc.blocks[block_name]
-            entities += traverse_entity(block, parent_matrix=m, factor_mm=factor_mm, resolution=resolution)
+            if dxftype == 'POINT':
+                curves = [[parent_matrix.transform(entity.dxf.location)]]
 
-        elif dxftype in ['LINE', 'ARC', 'CIRCLE', 'ELLIPSE', 'LWPOLYLINE', 'POLYLINE', 'SPLINE']:
-            try:
-                spath = path.make_path(entity)
-                spath = spath.transform(parent_matrix)
-                curve = [list(v.xyz) for v in spath.flattening(distance=resolution / factor_mm, segments=4)]
+            elif dxftype in ['LINE', 'ARC', 'CIRCLE', 'ELLIPSE', 'LWPOLYLINE', 'POLYLINE', 'SPLINE', 'MLINE', 'HELIX']:
+                # MLINE is a group of parallel lines and arcs
+                parts = entity.virtual_entities() if dxftype == 'MLINE' else [entity]
+                distance = line_tolerance if dxftype in ['MLINE', 'HELIX'] else resolution
+                paths = [path.make_path(part).transform(parent_matrix) for part in parts]
+                curves = [list(p.flattening(distance=distance / factor_mm, segments=4)) for p in paths]
 
+            else:
+                print(f"Skipped unsupported entity {dxftype}")
+                skipped[dxftype] += 1
+                continue
+
+            for curve in curves:
                 if len(curve) > 0:
-                    if factor_mm != 1.0:
-                        curve = [robomath.mult3(p, factor_mm) for p in curve]
+                    entities.append((layer, [robomath.mult3(v.xyz, factor_mm) for v in curve]))
 
-                    layer = str(entity.dxf.layer)
-                    entities.append((layer, curve))
-
-            except Exception as e:
-                print(f"Skipped entity {entity.dxftype()}: {e}")
-
-        elif dxftype in ['POINT']:
-            try:
-                location = parent_matrix.transform(entity.dxf.location)
-                curve = [[location.x, location.y, location.z]]
-
-                if len(curve) > 0:
-                    if factor_mm != 1.0:
-                        curve = [robomath.mult3(p, factor_mm) for p in curve]
-
-                    layer = str(entity.dxf.layer)
-                    entities.append((layer, curve))
-
-            except Exception as e:
-                print(f"Skipped entity {entity.dxftype()}: {e}")
-
-        else:
-            print(f"Skipped unsupported entity {dxftype}")
+        except Exception as e:
+            print(f"Skipped entity {dxftype}: {e}")
+            skipped[dxftype] += 1
 
     return entities
 
@@ -291,13 +339,14 @@ def _orient_nested_curves(curves, tol=0.001):
     return reoriented_closed + open_curves
 
 
-def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_RESOLUTION, orient_closed_curves=False, create_machining_project=False, merge_layers=None):
+def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_RESOLUTION, orient_closed_curves=False, create_machining_project=False, merge_layers=None, line_tolerance=DEFAULT_LINE_TOLERANCE):
     """
     Load a DXF file, extract geometry, and import it into RoboDK.
 
     The geometry is converted to millimeters using the drawing units ($INSUNITS). Drawings
     without units are assumed to be in millimeters.
 
+    Hidden geometry is not imported and each layer keeps its color.
     This supports recursive block resolution, unit scaling, and optional merging of
     connected segments. Geometry is grouped by DXF layer and imported accordingly.
 
@@ -313,6 +362,8 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     :type create_machining_project: bool or None
     :param merge_layers: Merge all layers into a single object. If None, user is prompted.
     :type merge_layers: bool or None
+    :param line_tolerance: Maximum distance in millimeters between MLINE and HELIX entities and the lines used to approximate them.
+    :type line_tolerance: float
     :return: The RoboDK object created from the DXF, a list of objects if there are multiple layers and they are not merged, or None on failure.
     :rtype: robolink.Item or list[robolink.Item] or None
     """
@@ -349,19 +400,32 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
             RDK.ShowMessage("Operation cancelled")
             return None
 
-    doc, auditor = ezdxf.recover.readfile(file_path)
+    try:
+        doc, auditor = recover.readfile(file_path)
+    except (IOError, ezdxf.DXFError) as e:
+        print(f"Invalid DXF file: {e}")
+        RDK.ShowMessage(f"Could not read the DXF file. The file may be corrupt or it is not a DXF file.\n{file_path}", not skip_input)
+        return None
+
+    if auditor.has_errors:
+        print(f"The DXF file has {len(auditor.errors)} errors that could not be repaired. Some geometry may be missing.")
 
     # RoboDK requires millimeters
     units_name, factor_mm = get_units_mm(doc)
     print(f"Drawing units: {units_name}, scale to mm: {factor_mm:g}")
 
-    entities = traverse_entity(doc.modelspace(), factor_mm=factor_mm, resolution=resolution)
-    layer_objects = OrderedDict()
+    skipped = Counter()
+    entities = traverse_entity(doc.modelspace(), factor_mm=factor_mm, resolution=resolution, line_tolerance=line_tolerance, skipped=skipped)
+    layer_curves = OrderedDict()
     for layer, curve in entities:
-        layer_objects.setdefault(layer, []).append(curve)
+        layer_curves.setdefault(layer, []).append(curve)
 
-    if len(layer_objects) == 0:
-        RDK.ShowMessage("No valid geometry found for: " + file_path, False)
+    skipped_info = ""
+    if skipped:
+        skipped_info = " - Skipped entities: " + ", ".join(f"{count} {reason}" for reason, count in skipped.items())
+
+    if len(layer_curves) == 0:
+        RDK.ShowMessage(f"No valid geometry found for: {file_path}{skipped_info}", False)
         return None
 
     if merge_continuous_segments is None:
@@ -374,34 +438,36 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     if create_machining_project is None:
         create_machining_project = robodialogs.ShowMessageYesNo("Do you want to create a Curve Follow Project after import?")
 
-    RDK.Render(False)
-
     objects = []
     base_name = Path(file_path).stem
-    for layer, curves in layer_objects.items():
-        layer_objects = []
+    RDK.Render(False)
+    try:
+        for layer, curves in layer_curves.items():
+            if merge_continuous_segments:
+                curves = merge_connected_curves(curves)
 
-        if merge_continuous_segments:
-            curves = merge_connected_curves(curves)
+            if orient_closed_curves:
+                curves = _orient_nested_curves(curves)
 
-        if orient_closed_curves:
-            curves = _orient_nested_curves(curves)
-
-        # Import in RoboDK
-        for curve in curves:
-            if len(curve) == 1:
-                layer_objects.append(RDK.AddPoints(curve))
-            else:
-                layer_objects.append(RDK.AddCurve(curve))
-            layer_objects[-1].setVisible(False)
-            layer_objects[-1].setVisible(True)  # Force toggle from Object to Curve Object
-        dxf = RDK.MergeItems(layer_objects)
-        dxf.setName(base_name + " - " + layer)
-        dxf.setVisible(False)  # Force toggle from Object to Curve Object
-        dxf.setVisible(True)
-        objects.append(dxf)
-
-    RDK.Render(True)
+            # Import in RoboDK
+            items = []
+            for curve in curves:
+                if len(curve) == 1:
+                    items.append(RDK.AddPoints(curve))
+                else:
+                    items.append(RDK.AddCurve(curve))
+                items[-1].setVisible(False)
+                items[-1].setVisible(True)  # Force toggle from Object to Curve Object
+            dxf = RDK.MergeItems(items)
+            dxf.setName(base_name + " - " + layer)
+            color = get_layer_color(doc, layer)
+            if color is not None:
+                dxf.setColor(color)
+            dxf.setVisible(False)  # Force toggle from Object to Curve Object
+            dxf.setVisible(True)
+            objects.append(dxf)
+    finally:
+        RDK.Render(True)
 
     if len(objects) > 1:
         if merge_layers is None:
@@ -410,19 +476,23 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
 
         if merge_layers:
             RDK.Render(False)
-            dxf = RDK.MergeItems(objects)
-            dxf.setName(base_name)
-            objects = [dxf]
-            RDK.Render(True)
+            try:
+                dxf = RDK.MergeItems(objects)
+                dxf.setName(base_name)
+                objects = [dxf]
+            finally:
+                RDK.Render(True)
 
-    RDK.ShowMessage(f"Done loading: {file_path} - Units: {units_name}", False)
+    RDK.ShowMessage(f"Done loading: {file_path} - Units: {units_name}{skipped_info}", False)
 
     if create_machining_project:
         RDK.Render(False)
-        for obj in objects:
-            cfp = RDK.AddMachiningProject(obj.Name())
-            cfp.setMachiningParameters(part=obj, params="ReorderAuto=0")
-        RDK.Render(True)
+        try:
+            for obj in objects:
+                cfp = RDK.AddMachiningProject(obj.Name())
+                cfp.setMachiningParameters(part=obj, params="ReorderAuto=0")
+        finally:
+            RDK.Render(True)
 
     return objects[0] if len(objects) == 1 else objects
 
