@@ -1601,13 +1601,6 @@ class Robolink:
                 if newinstance_flag in self.ARGUMENTS:
                     self.ARGUMENTS.remove(newinstance_flag)
                     self.ARGUMENTS.insert(0, newinstance_flag)
-                    # -SKIPCOM_ALL (no login or logout report to RoboDK's server) goes right
-                    # after it.
-                    for skipcom_flag in ("-SKIPCOM_ALL", "/SKIPCOM_ALL"):
-                        if skipcom_flag in self.ARGUMENTS:
-                            self.ARGUMENTS.remove(skipcom_flag)
-                            self.ARGUMENTS.insert(1, skipcom_flag)
-                            break
                     break
 
         # This is already locked
