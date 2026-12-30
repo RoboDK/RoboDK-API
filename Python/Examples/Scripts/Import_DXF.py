@@ -345,7 +345,7 @@ def _orient_nested_curves(curves, tol=0.001):
     return reoriented_closed + open_curves
 
 
-def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_RESOLUTION, orient_closed_curves=False, create_machining_project=False, merge_layers=None, line_tolerance=DEFAULT_LINE_TOLERANCE):
+def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_RESOLUTION, orient_closed_curves=True, create_machining_project=False, merge_layers=None, line_tolerance=DEFAULT_LINE_TOLERANCE):
     """
     Load a DXF file, extract geometry, and import it into RoboDK.
 
@@ -362,8 +362,8 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     :type merge_continuous_segments: bool or None
     :param resolution: Maximum distance in millimeters between curves and the lines used to approximate them. If None, the default is used.
     :type resolution: float or None
-    :param orient_closed_curves: Make outermost closed curves clockwise and alternate by nesting depth. If None, user is prompted.
-    :type orient_closed_curves: bool or None
+    :param orient_closed_curves: Make outermost closed curves clockwise and alternate by nesting depth.
+    :type orient_closed_curves: bool
     :param create_machining_project: Create a Curve Follow Project after importation. If None, user is prompted.
     :type create_machining_project: bool or None
     :param merge_layers: Merge all layers into a single object. If None, user is prompted.
@@ -379,11 +379,13 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     if resolution is None:
         resolution = DEFAULT_RESOLUTION
 
+    if orient_closed_curves is None:
+        orient_closed_curves = True
+
     # Use default values instead of prompting the user
     skip_input = "-SkipInput" in sys.argv[2:]
     if skip_input:
         merge_continuous_segments = bool(merge_continuous_segments)
-        orient_closed_curves = bool(orient_closed_curves)
         create_machining_project = bool(create_machining_project)
         merge_layers = bool(merge_layers)
 
@@ -434,9 +436,6 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
     if merge_continuous_segments is None:
         merge_continuous_segments = robodialogs.ShowMessageYesNo("Do you want to merge connected curve segments into continuous contours?\n"
                                                                  "This can help simplify geometry, but it may reverse the direction of some curves.")
-
-    if orient_closed_curves is None:
-        orient_closed_curves = robodialogs.ShowMessageYesNo("Do you want to make nested closed curves consistent? Outer clockwise, inner counterclockwise.")
 
     if create_machining_project is None:
         create_machining_project = robodialogs.ShowMessageYesNo("Do you want to create a Curve Follow Project after import?")
@@ -501,4 +500,4 @@ def LoadDXF(file_path=None, merge_continuous_segments=True, resolution=DEFAULT_R
 
 
 if __name__ == "__main__":
-    LoadDXF(merge_continuous_segments=True, orient_closed_curves=None, create_machining_project=None)
+    LoadDXF(merge_continuous_segments=True, create_machining_project=None)
